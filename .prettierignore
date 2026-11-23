@@ -1,0 +1,14 @@
+node_modules/
+**/dist/
+**/dist-ssr/
+**/coverage/
+.hermes/
+.env
+.env.*
+package-lock.json
+# Applied migration bytes, generated snapshots and installation hashes are immutable.
+
+server/drizzle-postgresql/
+server/installation/
+
+**/*.sql

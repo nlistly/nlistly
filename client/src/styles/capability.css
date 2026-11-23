@@ -1,0 +1,31 @@
+/* Shared functional layout only; use Vuetify props/helpers for controls. */
+.capability-workspace {
+  min-width: 0;
+}
+
+.capability-wrap {
+  overflow-wrap: anywhere;
+}
+
+.capability-workspace .v-slider-track__tick .v-slider-track__tick-label,
+.capability-dialog .v-slider-track__tick .v-slider-track__tick-label {
+  width: clamp(40px, 8vw, 76px);
+  font-size: 0.75rem;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  transform: translateX(-50%);
+}
+.capability-workspace .v-slider--has-labels,
+.capability-dialog .v-slider--has-labels {
+  margin-inline: 38px;
+  margin-bottom: 40px;
+}
+
+@media print {
+  .capability-print .capability-navigation,
+  .capability-print .capability-subnav {
+    display: none !important;
+  }
+}

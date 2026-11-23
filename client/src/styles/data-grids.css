@@ -1,0 +1,17 @@
+/* Only the borderless relief themes need a fallback. Preserve other themes' colours and border images. */
+:is(.v-theme--morph, .v-theme--clay)
+  .v-table
+  > .v-table__wrapper
+  > table
+  > :is(thead, tbody, tfoot)
+  > tr
+  > :is(th, td),
+:is(.v-theme--morph, .v-theme--clay) .calendar-grid .calendar-cell,
+:is(.v-theme--morph, .v-theme--clay)
+  .matrix-viewport
+  > table
+  > :is(thead, tbody, tfoot)
+  > tr
+  > :is(th, td) {
+  border-color: rgba(var(--v-theme-on-surface), max(var(--v-border-opacity, 0.12), 0.25));
+}

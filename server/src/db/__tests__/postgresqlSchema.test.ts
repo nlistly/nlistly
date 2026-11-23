@@ -1,0 +1,662 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { getTableColumns, getTableName, is, isTable } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ownedPostgresTestUrl } from "../../__tests__/fixtures/postgresFixture.js";
+import * as schema from "../schema.js";
+
+describe("PostgreSQL schema foundation", () => {
+  it("defines every application table using the PostgreSQL dialect", () => {
+    const tables = Object.values(schema).filter(isTable);
+    expect(tables).toHaveLength(60);
+    expect(tables.map(getTableName)).toEqual(
+      expect.arrayContaining([
+        "capability_skill_categories",
+        "capability_skill_items",
+        "capability_employee_skills",
+        "capability_skill_requests",
+        "push_subscriptions",
+        "push_deliveries",
+      ])
+    );
+    for (const table of tables) expect(is(table, PgTable), getTableName(table)).toBe(true);
+  });
+
+  it("uses one shared skill identity and keeps skill versus interest on each employee link", () => {
+    const items = getTableColumns(schema.capabilitySkillItems);
+    const entries = getTableColumns(schema.capabilityEmployeeSkills);
+    const requests = getTableColumns(schema.capabilitySkillRequests);
+    expect(Object.keys(items)).not.toContain("kind");
+    expect(Object.keys(requests)).not.toContain("kind");
+    expect(Object.keys(entries)).toContain("relationship");
+    expect(entries.relationship.default).toBe("skill");
+    expect(Object.keys(requests)).toContain("supersededByRequestId");
+    const config = getTableConfig(schema.capabilitySkillItems);
+    expect(
+      config.indexes
+        .filter((index) => index.config.unique)
+        .map((index) => ({
+          name: index.config.name,
+          columns: index.config.columns.map((column) => ("name" in column ? column.name : null)),
+        }))
+    ).toEqual([{ name: "capability_skill_items_name_unique", columns: ["name"] }]);
+  });
+
+  it("keeps user-facing unique names accent/case-insensitive, independently of machine keys", () => {
+    for (const column of [
+      schema.roles.name,
+      schema.payBands.name,
+      schema.disciplines.name,
+      schema.competencies.name,
+      schema.orgUnits.name,
+      schema.teams.name,
+      schema.employees.namecode,
+      schema.rarStatuses.name,
+      schema.locations.name,
+      schema.locationRooms.name,
+      schema.workflowStates.name,
+      schema.interviewTypes.name,
+      schema.capabilityCriteria.code,
+      schema.historicalCapabilityMappings.name,
+      schema.capabilitySkillCategories.name,
+      schema.capabilitySkillItems.name,
+      schema.capabilitySkillRequests.name,
+    ]) {
+      expect(column.getSQLType()).toContain('COLLATE "nlistly_name_ci"');
+    }
+    for (const column of [
+      schema.rars.req,
+      schema.emailSettings.settingKey,
+      schema.emailSettingAudit.settingKey,
+      schema.emailOutbox.eventType,
+      schema.emailOutbox.eventKey,
+      schema.emailOutbox.windowKey,
+    ])
+      expect(column.getSQLType()).toContain('COLLATE "C"');
+  });
+
+  it("retains unsigned ranges explicitly rather than narrowing numeric IDs to signed int32", () => {
+    for (const table of Object.values(schema).filter(isTable)) {
+      const config = getTableConfig(table as PgTable);
+      if (["push_subscriptions", "push_deliveries"].includes(config.name)) {
+        expect(
+          config.columns.find((column) => column.name === "id")?.getSQLType(),
+          config.name
+        ).toBe("uuid");
+        expect(config.columns.filter((column) => column.generatedIdentity)).toHaveLength(0);
+        expect(config.checks.map((constraint) => constraint.name)).toContain(
+          config.name === "push_subscriptions"
+            ? "push_subscription_employee"
+            : "push_delivery_attempts"
+        );
+        continue;
+      }
+      expect(
+        config.checks.some((constraint) => constraint.name === `${config.name}_unsigned`),
+        config.name
+      ).toBe(true);
+      for (const column of config.columns.filter((column) => column.generatedIdentity)) {
+        expect(column.getSQLType()).toBe("bigint");
+        expect(column.dataType).toBe("number");
+        expect(column.generatedIdentity?.type).toBe("byDefault");
+      }
+    }
+  });
+});
+
+describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)("native PostgreSQL migration", () => {
+  const folder = fileURLToPath(new URL("../../../drizzle-postgresql", import.meta.url));
+  const owner = `nlistly.postgresql-schema:${randomUUID()}`;
+  const database = `nlistly_schema_${randomUUID().replaceAll("-", "")}_test`;
+  let admin: pg.Client;
+  let pool: pg.Pool;
+  let created = false;
+
+  beforeAll(async () => {
+    const url = ownedPostgresTestUrl(process.env.POSTGRES_TEST_DATABASE_URL);
+    url.pathname = "/postgres";
+    admin = new pg.Client({ connectionString: url.href });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE "${database}"`);
+    created = true;
+    await admin.query(`COMMENT ON DATABASE "${database}" IS '${owner}'`);
+    url.pathname = `/${database}`;
+    pool = new pg.Pool({ connectionString: url.href });
+    await migrate(drizzle(pool), { migrationsFolder: folder });
+  }, 60_000);
+
+  afterAll(async () => {
+    await pool?.end();
+    if (created) {
+      const result = await admin.query(
+        "select shobj_description(oid, 'pg_database') as owner from pg_database where datname = $1",
+        [database]
+      );
+      if (result.rows[0]?.owner !== owner)
+        throw new Error("Refusing to drop a database without this test's ownership marker");
+      await admin.query(`DROP DATABASE "${database}"`);
+    }
+    await admin?.end();
+  });
+
+  it("installs every table, seeds only system lookups and repeats as a ledger no-op", async () => {
+    const journal = JSON.parse(readFileSync(`${folder}/meta/_journal.json`, "utf8"));
+    const snapshot = JSON.parse(readFileSync(`${folder}/meta/0000_snapshot.json`, "utf8"));
+    expect(journal.dialect).toBe("postgresql");
+    expect(journal.entries.map((entry: { tag: string }) => entry.tag)).toEqual(["0000_baseline"]);
+    expect(Object.keys(snapshot.tables)).toHaveLength(60);
+    const tables = await pool.query(
+      "select tablename from pg_tables where schemaname = 'public' order by tablename"
+    );
+    expect(tables.rows.map((row) => row.tablename)).toEqual(
+      Object.values(schema).filter(isTable).map(getTableName).sort()
+    );
+    expect((await pool.query('select count(*)::int as n from "workflow_states"')).rows[0].n).toBe(
+      12
+    );
+    expect((await pool.query('select count(*)::int as n from "interview_types"')).rows[0].n).toBe(
+      2
+    );
+    expect((await pool.query('select * from "workday_import_control"')).rows).toEqual([{ id: 1 }]);
+    for (const table of [
+      "org_units",
+      "organisation_control",
+      "employees",
+      "installation_control",
+      "rars",
+      "applicants",
+    ])
+      expect((await pool.query(`select count(*)::int as n from "${table}"`)).rows[0].n).toBe(0);
+    const before = (await pool.query("select * from drizzle.__drizzle_migrations")).rows;
+    expect(before).toHaveLength(journal.entries.length);
+    expect(Number(before[0].created_at)).toBe(journal.entries[0].when);
+    await migrate(drizzle(pool), { migrationsFolder: folder });
+    expect((await pool.query("select * from drizzle.__drizzle_migrations")).rows).toEqual(before);
+  });
+
+  async function inFixture(work: (client: pg.PoolClient) => Promise<void>): Promise<void> {
+    const client = await pool.connect();
+    await client.query("BEGIN");
+    try {
+      await client.query(`
+        INSERT INTO org_units (id, name) VALUES (1, 'Engineering'), (2, 'Operations');
+        INSERT INTO organisation_control (id, "timeZone") VALUES (1, 'UTC');
+        INSERT INTO pay_bands (id, name) VALUES (1, 'P1');
+        INSERT INTO disciplines (id, name) VALUES (1, 'Software');
+        INSERT INTO competencies (id, name, "disciplineId") VALUES (1, 'Senior', 1), (2, 'Junior', 1);
+        INSERT INTO roles (id, name, title, "payBandId", "competencyId") VALUES (1, 'Developer', 'Developer', 1, 1);
+        INSERT INTO teams (id, name, "orgUnitId") VALUES (1, 'One', 1), (2, 'Two', 2);
+        INSERT INTO employees (id, "orgUnitId", namecode, "firstName", "lastName") VALUES (1, 1, 'actor', 'Act', 'Or'), (2, 1, 'subject', 'Sub', 'Ject');
+        INSERT INTO locations (id, name) VALUES (1, 'Adelaide');
+        INSERT INTO rooms (id, "locationId", name) VALUES (1, 1, 'Room');
+        INSERT INTO rar_statuses (id, name, "sortOrder") VALUES (1, 'Open', 1);
+        INSERT INTO rars (id, "orgUnitId", link, req, "roleId", quantity, "locationId", "statusId", "createdByEmployeeId") VALUES (1, 1, '', 'req-é', 1, 1, 1, 1, 1);
+        INSERT INTO applicants (id, "firstName", "lastName") VALUES (1, 'App', 'Licant');
+        INSERT INTO rar_applicants (id, "rarId", "applicantId", "workflowStateId") VALUES (1, 1, 1, 1);
+        INSERT INTO interview_questions (id, "orgUnitId", question, "interviewTypeId", "employeeId") VALUES (1, 1, 'Question', 1, 1);
+        INSERT INTO interviews (id, "rarApplicantId", "interviewTypeId", "scheduledAt", "roomId") VALUES (1, 1, 1, '2026-11-18T02:03:04Z', 1);
+        INSERT INTO interview_panel_members (id, "interviewId", "employeeId") VALUES (1, 1, 2);
+        INSERT INTO competency_framework_versions (id, "competencyId", revision, state, snapshot, "createdByEmployeeId") VALUES (1, 1, 1, 'published', '{}', 1), (2, 2, 1, 'published', '{}', 1);
+        INSERT INTO competency_reviews (id, "employeeId", "competencyId", "frameworkVersionId", state, "createdByEmployeeId") VALUES (1, 2, 1, 1, 'approved', 1);
+        INSERT INTO historical_competency_assessments (id, "employeeId", "competencyId", "frameworkVersionId", "assessmentDate", "assessorLabel", "sourceFilename", "fileHash", "contentHash", "selfAnswers", "assessorAnswers", "sourceRows", "importedByEmployeeId") VALUES (1, 2, 1, 1, '2026-01-01', 'Assessor', 'fixture.xlsx', 'file', 'content', '[]', '[]', '[]', 1);
+        INSERT INTO capability_career_targets (id, "employeeId", "competencyId", "createdByEmployeeId") VALUES (1, 2, 1, 1);
+      `);
+      await client.query(
+        "select setval(c.oid::regclass, 1000, false) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'S'"
+      );
+      await work(client);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  }
+
+  async function rejects(
+    client: pg.PoolClient,
+    statement: string,
+    code: string | string[],
+    constraint?: string
+  ): Promise<void> {
+    await client.query("SAVEPOINT expected_failure");
+    let error: unknown;
+    try {
+      await client.query(statement);
+    } catch (caught) {
+      error = caught;
+    }
+    await client.query("ROLLBACK TO SAVEPOINT expected_failure");
+    await client.query("RELEASE SAVEPOINT expected_failure");
+    expect(error, statement).toMatchObject({ ...(constraint ? { constraint } : {}) });
+    expect(Array.isArray(code) ? code : [code], statement).toContain(
+      (error as { code: string }).code
+    );
+  }
+
+  it("reconciles all physical columns, restrictive FK tuples, checks and generated columns", async () => {
+    const configs = Object.values(schema)
+      .filter(isTable)
+      .map((table) => getTableConfig(table as PgTable));
+
+    const columns = (
+      await pool.query(
+        `select table_name, column_name, is_generated, data_type from information_schema.columns where table_schema = 'public' order by table_name, ordinal_position`
+      )
+    ).rows;
+    expect(columns.map((row) => `${row.table_name}.${row.column_name}`).sort()).toEqual(
+      configs
+        .flatMap((table) => table.columns.map((column) => `${table.name}.${column.name}`))
+        .sort()
+    );
+    const generated = columns
+      .filter((row) => row.is_generated === "ALWAYS")
+      .map((row) => `${row.table_name}.${row.column_name}`)
+      .sort();
+    expect(generated).toEqual(
+      configs
+        .flatMap((table) =>
+          table.columns
+            .filter((column) => column.generated)
+            .map((column) => `${table.name}.${column.name}`)
+        )
+        .sort()
+    );
+    expect(generated).toHaveLength(7);
+    const timestamps = new Set(
+      configs.flatMap((table) =>
+        table.columns
+          .filter((column) => column.getSQLType().startsWith("timestamp"))
+          .map((column) => `${table.name}.${column.name}`)
+      )
+    );
+    for (const column of columns.filter((row) =>
+      timestamps.has(`${row.table_name}.${row.column_name}`)
+    ))
+      expect(column.data_type).toBe("timestamp with time zone");
+    const foreignKeys = (
+      await pool.query(`select child.relname as "table", parent.relname as "foreignTable", c.confdeltype as "onDelete", c.confupdtype as "onUpdate",
+      array(select a.attname::text from unnest(c.conkey) with ordinality k(num, ord) join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.num order by k.ord) as columns,
+      array(select a.attname::text from unnest(c.confkey) with ordinality k(num, ord) join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.num order by k.ord) as "foreignColumns"
+      from pg_constraint c join pg_class child on child.oid = c.conrelid join pg_class parent on parent.oid = c.confrelid join pg_namespace ns on ns.oid = child.relnamespace where ns.nspname = 'public' and c.contype = 'f'`)
+    ).rows;
+    const expected = configs.flatMap((table) =>
+      table.foreignKeys.map((foreignKey) => {
+        const reference = foreignKey.reference();
+        const action = (value: string | undefined) =>
+          value === "restrict"
+            ? "r"
+            : value === "set null"
+              ? "n"
+              : value === "cascade"
+                ? "c"
+                : value === "set default"
+                  ? "d"
+                  : "a";
+        return {
+          table: table.name,
+          foreignTable: getTableName(reference.foreignTable),
+          columns: reference.columns.map((column) => column.name),
+          foreignColumns: reference.foreignColumns.map((column) => column.name),
+          onDelete: action(foreignKey.onDelete),
+          onUpdate: action(foreignKey.onUpdate),
+        };
+      })
+    );
+
+    expect(foreignKeys.map((row) => JSON.stringify(row, Object.keys(row).sort())).sort()).toEqual(
+      expected.map((row) => JSON.stringify(row, Object.keys(row).sort())).sort()
+    );
+    const checks = (
+      await pool.query(
+        `select t.relname as "table", c.conname as name from pg_constraint c join pg_class t on t.oid = c.conrelid join pg_namespace ns on ns.oid = t.relnamespace where ns.nspname = 'public' and c.contype = 'c'`
+      )
+    ).rows;
+
+    expect(checks.map((row) => `${row.table}.${row.name}`).sort()).toEqual(
+      configs.flatMap((table) => table.checks.map((check) => `${table.name}.${check.name}`)).sort()
+    );
+    const indexes = (
+      await pool.query(`select t.relname as "table", c.relname as name, i.indisunique as "unique",
+      array(select a.attname::text from unnest(i.indkey) with ordinality k(num, ord) join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.num order by k.ord) as columns
+      from pg_index i join pg_class t on t.oid = i.indrelid join pg_class c on c.oid = i.indexrelid join pg_namespace ns on ns.oid = t.relnamespace where ns.nspname = 'public' and not i.indisprimary`)
+    ).rows;
+    const expectedIndexes = configs.flatMap((table) =>
+      table.indexes.map((index) => ({
+        table: table.name,
+        name: index.config.name,
+        unique: index.config.unique,
+        columns: index.config.columns.map((column) => ("name" in column ? column.name : null)),
+      }))
+    );
+
+    expect(indexes.map((row) => JSON.stringify(row, Object.keys(row).sort())).sort()).toEqual(
+      expectedIndexes.map((row) => JSON.stringify(row, Object.keys(row).sort())).sort()
+    );
+    const collations = (
+      await pool.query(
+        `select t.relname as "table", a.attname as "column", c.collname as collation from pg_attribute a join pg_class t on t.oid = a.attrelid join pg_namespace n on n.oid = t.relnamespace join pg_collation c on c.oid = a.attcollation where n.nspname = 'public' and a.attnum > 0 and not a.attisdropped`
+      )
+    ).rows;
+    for (const table of configs)
+      for (const column of table.columns) {
+        const explicit = column.getSQLType().match(/COLLATE "([^"]+)"/);
+        if (explicit)
+          expect(
+            collations.find((row) => row.table === table.name && row.column === column.name)
+              ?.collation
+          ).toBe(explicit[1]);
+      }
+    expect(
+      (
+        await pool.query(
+          `select collprovider::text as provider, collisdeterministic as deterministic, colllocale as locale from pg_collation where oid = 'public.nlistly_name_ci'::regcollation`
+        )
+      ).rows
+    ).toEqual([{ provider: "i", deterministic: false, locale: "und-u-ks-level1" }]);
+  });
+
+  it("round-trips the full unsigned32 ID range as JavaScript numbers and UTC instants", async () => {
+    await inFixture(async (client) => {
+      const db = drizzle(client);
+      const rows = await db
+        .insert(schema.orgUnits)
+        .values([
+          { id: 2147483648, name: "Above signed32" },
+          { id: 4294967295, name: "Unsigned32 maximum" },
+        ])
+        .returning({ id: schema.orgUnits.id });
+      expect(rows).toEqual([{ id: 2147483648 }, { id: 4294967295 }]);
+      await rejects(
+        client,
+        `insert into org_units (id, name) values (-1, 'Negative')`,
+        "23514",
+        "org_units_unsigned"
+      );
+      await rejects(
+        client,
+        `insert into org_units (id, name) values (4294967296, 'Overflow')`,
+        "23514",
+        "org_units_unsigned"
+      );
+      await client.query(`set local time zone 'Pacific/Auckland'`);
+      const interviews = await db
+        .select({ scheduledAt: schema.interviews.scheduledAt })
+        .from(schema.interviews);
+      expect(interviews[0].scheduledAt.toISOString()).toBe("2026-11-18T02:03:04.000Z");
+      const mutationNow = new Date("2026-11-18T02:03:04.999Z");
+      mutationNow.setUTCMilliseconds(0);
+      const [mutation] = await db
+        .update(schema.interviews)
+        .set({ scheduledAt: mutationNow })
+        .returning({ scheduledAt: schema.interviews.scheduledAt });
+      const [readback] = await db
+        .select({ scheduledAt: schema.interviews.scheduledAt })
+        .from(schema.interviews);
+      expect(mutation.scheduledAt).toEqual(mutationNow);
+      expect(readback.scheduledAt).toEqual(mutation.scheduledAt);
+      const settings = await db
+        .insert(schema.roleCapabilitySettings)
+        .values({ roleId: 1 })
+        .returning();
+      expect(settings[0].analyticsBenchmarkSettings).toEqual([]);
+      expect(typeof settings[0].competencyRequirementRevision).toBe("number");
+    });
+  });
+
+  it("retains case/accent-insensitive unique names but byte-distinct canonical REQs and email keys", async () => {
+    await inFixture(async (client) => {
+      await rejects(
+        client,
+        `insert into org_units (name) values ('ENGINEERING')`,
+        "23505",
+        "org_units_name_unique"
+      );
+      await rejects(
+        client,
+        `insert into org_units (name) values ('Éngineering')`,
+        "23505",
+        "org_units_name_unique"
+      );
+      await rejects(
+        client,
+        `insert into employees (id, "orgUnitId", namecode, "firstName", "lastName") values (3, 1, 'ACTOR', 'X', 'Y')`,
+        "23505",
+        "employees_namecode_unique"
+      );
+      await client.query(
+        `insert into rars (id, "orgUnitId", link, req, "roleId", quantity, "locationId", "statusId", "createdByEmployeeId") values (2, 1, '', 'req-e', 1, 1, 1, 1, 1), (3, 1, '', 'reqé', 1, 1, 1, 1, 1), (4, 1, '', null, 1, 1, 1, 1, 1)`
+      );
+      await rejects(
+        client,
+        `update rars set req = 'req-é' where id = 2`,
+        "23505",
+        "rars_req_unique"
+      );
+      for (const value of [
+        "",
+        "REQ-é",
+        " req-é",
+        "\t\nreq-é",
+        "\u00a0req-é",
+        "\u0085req-é",
+        "\uFEFFreq-é",
+      ]) {
+        await rejects(
+          client,
+          `update rars set req = '${value}' where id = 2`,
+          "23514",
+          "rars_req_canonical"
+        );
+      }
+      await client.query(`insert into email_settings (setting_key, value, version, updated_by_employee_id, updated_at) values ('event:A', '{}', 1, 1, now()), ('event:a', '{}', 1, 1, now());
+        insert into email_setting_audit (setting_key, version, actor_employee_id, before_value, after_value, created_at) values ('event:A', 1, 1, '{}', '{}', now()), ('event:a', 1, 1, '{}', '{}', now());
+        insert into email_outbox (event_type, recipient_id, event_key, window_key, tasks, available_at, message_id, created_at, updated_at) values
+        ('Event', 1, 'Key', 'Window', '[]', now(), 'one', now(), now()),
+        ('event', 1, 'Key', 'Window', '[]', now(), 'two', now(), now()),
+        ('Event', 1, 'key', 'Window', '[]', now(), 'three', now(), now()),
+        ('Event', 1, 'Key', 'window', '[]', now(), 'four', now(), now());`);
+      await rejects(
+        client,
+        `insert into email_outbox (event_type, recipient_id, event_key, window_key, tasks, available_at, message_id, created_at, updated_at) values ('Event', 1, 'Key', 'Window', '[]', now(), 'retry', now(), now())`,
+        "23505",
+        "email_outbox_dedupe"
+      );
+      expect((await client.query("select count(*)::int as n from email_outbox")).rows[0].n).toBe(4);
+    });
+  });
+
+  it("enforces every retained scalar and JSON-array CHECK with valid FK parents", async () => {
+    await inFixture(async (client) => {
+      const cases: Array<[string, string]> = [
+        [
+          "installation_control_singleton",
+          `insert into installation_control (id, "installationId", "baselineHash", "baselineWhen", phase) values (2, 'fixture', 'hash', 1, 'ready')`,
+        ],
+        ["organisation_control_singleton", `insert into organisation_control (id) values (2)`],
+        [
+          "availability_valid_range",
+          `insert into employee_availability ("employeeId", weekday, "startTime", "endTime") values (1, 0, '09:00', '10:00')`,
+        ],
+        [
+          "team_history_valid_interval",
+          `insert into employee_team_history ("employeeId", "startedAt", "endedAt", "createdByEmployeeId") values (2, '2026-02-01Z', '2026-01-01Z', 1)`,
+        ],
+        [
+          "role_history_valid_interval",
+          `insert into employee_role_history ("employeeId", "startedAt", "endedAt", "createdByEmployeeId") values (2, '2026-02-01Z', '2026-01-01Z', 1)`,
+        ],
+        ["rars_positive_quantity", `update rars set quantity = 0 where id = 1`],
+        [
+          "types_positive_duration",
+          `update interview_types set "durationMinutes" = 0 where id = 1`,
+        ],
+        [
+          "requirements_positive_count",
+          `insert into interview_panel_requirements ("interviewTypeId", "roleId", "minCount") values (1, 1, 0)`,
+        ],
+        ["questions_valid_weight", `update interview_questions set weight = 6 where id = 1`],
+        [
+          "answers_valid_rating",
+          `insert into interview_question_answers ("panelMemberId", "questionId", notes, rating) values (1, 1, '', 6)`,
+        ],
+        [
+          "answers_valid_rating",
+          `insert into interview_question_answers ("panelMemberId", "questionId", notes, rating, skipped) values (1, 1, '', 1, true)`,
+        ],
+        [
+          "interviews_positive_duration",
+          `update interviews set "durationMinutes" = 0 where id = 1`,
+        ],
+        [
+          "interview_chat_nonempty",
+          `insert into interview_chat_messages ("interviewId", "employeeId", "clientMessageId", body) values (1, 1, 'uuid', ' ')`,
+        ],
+        [
+          "interview_review_override_reason",
+          `insert into interview_review_overrides ("interviewId", "employeeId", reason, "bypassedPanelMemberIds") values (1, 1, ' ', '[1]')`,
+        ],
+        [
+          "interview_review_override_members",
+          `insert into interview_review_overrides ("interviewId", "employeeId", reason, "bypassedPanelMemberIds") values (1, 1, 'Override', '[]')`,
+        ],
+        [
+          "interview_review_override_members",
+          `insert into interview_review_overrides ("interviewId", "employeeId", reason, "bypassedPanelMemberIds") values (1, 1, 'Override', '{}')`,
+        ],
+        [
+          "historical_self_array",
+          `update historical_competency_assessments set "selfAnswers" = '{}' where id = 1`,
+        ],
+        [
+          "historical_assessor_array",
+          `update historical_competency_assessments set "assessorAnswers" = '{}' where id = 1`,
+        ],
+        [
+          "historical_source_array",
+          `update historical_competency_assessments set "sourceRows" = '{}' where id = 1`,
+        ],
+        [
+          "awards_exact_source",
+          `insert into employee_competency_awards ("employeeId", "competencyId", "awardedAt", "awardedByEmployeeId", "createdByEmployeeId") values (2, 1, now(), 1, 1)`,
+        ],
+        [
+          "awards_exact_source",
+          `insert into employee_competency_awards ("employeeId", "competencyId", "reviewId", "historicalAssessmentId", "awardedAt", "awardedByEmployeeId", "createdByEmployeeId") values (2, 1, 1, 1, now(), 1, 1)`,
+        ],
+      ];
+      for (const [constraint, statement] of cases)
+        await rejects(client, statement, "23514", constraint);
+    });
+  });
+
+  it("physically rejects cross-owner composite relationships and restrictive deletes", async () => {
+    await inFixture(async (client) => {
+      const cases = [
+        `update employees set "teamId" = 2 where id = 2`,
+        `update competency_reviews set "frameworkVersionId" = 2 where id = 1`,
+        `update historical_competency_assessments set "frameworkVersionId" = 2 where id = 1`,
+        `insert into employee_competency_awards ("employeeId", "competencyId", "reviewId", "awardedAt", "awardedByEmployeeId", "createdByEmployeeId") values (1, 1, 1, now(), 1, 1)`,
+        `insert into employee_competency_awards ("employeeId", "competencyId", "historicalAssessmentId", "awardedAt", "awardedByEmployeeId", "createdByEmployeeId") values (1, 1, 1, now(), 1, 1)`,
+        `insert into capability_development_actions ("employeeId", "careerTargetId", "proposedByEmployeeId", title, description, "createdByEmployeeId") values (1, 1, 1, 'Action', '', 1)`,
+        `insert into capability_development_actions ("employeeId", "reviewId", "proposedByEmployeeId", title, description, "createdByEmployeeId") values (1, 1, 1, 'Action', '', 1)`,
+      ];
+      for (const statement of cases) await rejects(client, statement, "23503");
+      for (const statement of [
+        `delete from employees where id = 1`,
+        `delete from rooms where id = 1`,
+        `delete from applicants where id = 1`,
+      ])
+        await rejects(client, statement, ["23503", "23001"]);
+    });
+  });
+
+  it("recomputes all seven conditional unique keys and permits only closed historical duplicates", async () => {
+    await inFixture(async (client) => {
+      for (const [table, field, unique] of [
+        ["employee_team_history", "teamId", "team_history_open_unique"],
+        ["employee_role_history", "roleId", "role_history_open_unique"],
+      ]) {
+        await client.query(
+          `insert into "${table}" (id, "employeeId", "${field}", "startedAt", "createdByEmployeeId") values (1, 2, 1, now(), 1)`
+        );
+        await rejects(
+          client,
+          `insert into "${table}" ("employeeId", "startedAt", "createdByEmployeeId") values (2, now(), 1)`,
+          "23505",
+          unique
+        );
+        await client.query(
+          `update "${table}" set "endedAt" = "startedAt" where id = 1; insert into "${table}" ("employeeId", "startedAt", "endedAt", "createdByEmployeeId") values (2, now(), now(), 1), (2, now(), now(), 1); insert into "${table}" ("employeeId", "startedAt", "createdByEmployeeId") values (2, now(), 1)`
+        );
+      }
+      await client.query(
+        `insert into competency_framework_versions (id, "competencyId", revision, snapshot, "createdByEmployeeId") values (3, 1, 2, '{}', 1)`
+      );
+      await rejects(
+        client,
+        `insert into competency_framework_versions ("competencyId", revision, snapshot, "createdByEmployeeId") values (1, 3, '{}', 1)`,
+        "23505",
+        "frameworks_draft_unique"
+      );
+      await client.query(
+        `update competency_framework_versions set state = 'published' where id = 3; insert into competency_framework_versions ("competencyId", revision, snapshot, "createdByEmployeeId") values (1, 3, '{}', 1)`
+      );
+      await client.query(
+        `insert into competency_reviews (id, "employeeId", "competencyId", "frameworkVersionId", "createdByEmployeeId") values (2, 2, 1, 1, 1)`
+      );
+      await rejects(
+        client,
+        `insert into competency_reviews ("employeeId", "competencyId", "frameworkVersionId", "createdByEmployeeId") values (2, 1, 1, 1)`,
+        "23505",
+        "reviews_open_unique"
+      );
+      await client.query(
+        `update competency_reviews set state = 'rejected' where id = 2; insert into competency_reviews ("employeeId", "competencyId", "frameworkVersionId", "createdByEmployeeId") values (2, 1, 1, 1)`
+      );
+      await client.query(
+        `insert into competency_assessments (id, "reviewId", phase, "authorEmployeeId", attempt, "createdByEmployeeId") values (1, 1, 'self', 2, 1, 1)`
+      );
+      expect(
+        (await client.query("select answers from competency_assessments where id = 1")).rows[0]
+          .answers
+      ).toEqual([]);
+      await rejects(
+        client,
+        `insert into competency_assessments ("reviewId", phase, "authorEmployeeId", attempt, "createdByEmployeeId") values (1, 'self', 2, 2, 1)`,
+        "23505",
+        "assessments_current_unique"
+      );
+      await client.query(
+        `update competency_assessments set "supersededAt" = now() where id = 1; insert into competency_assessments ("reviewId", phase, "authorEmployeeId", attempt, "createdByEmployeeId") values (1, 'self', 2, 2, 1)`
+      );
+      await client.query(
+        `insert into employee_competency_awards (id, "employeeId", "competencyId", "reviewId", "awardedAt", "awardedByEmployeeId", "createdByEmployeeId") values (1, 2, 1, 1, now(), 1, 1)`
+      );
+      await rejects(
+        client,
+        `insert into employee_competency_awards ("employeeId", "competencyId", "historicalAssessmentId", "awardedAt", "awardedByEmployeeId", "createdByEmployeeId") values (2, 1, 1, now(), 1, 1)`,
+        "23505",
+        "awards_active_unique"
+      );
+      await client.query(
+        `update employee_competency_awards set "revokedAt" = now() where id = 1; insert into employee_competency_awards ("employeeId", "competencyId", "historicalAssessmentId", "awardedAt", "awardedByEmployeeId", "createdByEmployeeId") values (2, 1, 1, now(), 1, 1)`
+      );
+      await client.query(
+        `insert into capability_mobility_interests (id, "employeeId", "roleId", message, "createdByEmployeeId") values (1, 2, 1, 'Interest', 2)`
+      );
+      await rejects(
+        client,
+        `insert into capability_mobility_interests ("employeeId", "roleId", message, "createdByEmployeeId") values (2, 1, 'Again', 2)`,
+        "23505",
+        "mobility_active_unique"
+      );
+      await client.query(
+        `update capability_mobility_interests set state = 'closed' where id = 1; insert into capability_mobility_interests ("employeeId", "roleId", message, "createdByEmployeeId") values (2, 1, 'Again', 2)`
+      );
+    });
+  });
+});

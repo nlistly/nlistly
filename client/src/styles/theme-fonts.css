@@ -1,0 +1,22 @@
+/* Self-host theme fonts to avoid external requests; unused faces are not downloaded. */
+@import "@fontsource/inter/latin-400.css";
+@import "@fontsource/inter/latin-500.css";
+@import "@fontsource/inter/latin-700.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-700.css";
+@import "@fontsource/source-serif-4/latin-400.css";
+@import "@fontsource/source-serif-4/latin-700.css";
+@import "@fontsource/jost/latin-400.css";
+@import "@fontsource/jost/latin-700.css";
+@import "@fontsource/nunito/latin-400.css";
+@import "@fontsource/nunito/latin-700.css";
+@import "@fontsource/baloo-2/latin-400.css";
+@import "@fontsource/baloo-2/latin-700.css";
+@import "@fontsource/varela-round/latin-400.css";
+@import "@fontsource/quicksand/latin-400.css";
+@import "@fontsource/quicksand/latin-700.css";
+@import "@fontsource/neucha/latin-400.css";
+@import "@fontsource/cabin-sketch/latin-400.css";
+@import "@fontsource/cabin-sketch/latin-700.css";
+@import "@fontsource/space-grotesk/latin-400.css";
+@import "@fontsource/space-grotesk/latin-700.css";

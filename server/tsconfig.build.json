@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "src/**/*.test.*",
+    "src/**/*.spec.*",
+    "src/**/*.fixture.*",
+    "src/**/__tests__/**",
+    "src/**/__fixtures__/**",
+    "src/test/**",
+    "src/__tests__/fixtures/recruitmentTestDatabase.ts",
+    "src/__tests__/fixtures/postgresqlFixture.ts"
+  ]
+}

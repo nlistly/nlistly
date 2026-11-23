@@ -1,0 +1,25 @@
+{
+  "id": "/",
+  "name": "Nlistly",
+  "short_name": "Nlistly",
+  "description": "Nlistly workforce recruitment. An internet connection is required.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#115e59",
+  "icons": [
+    {
+      "src": "/icons/nlistly-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/nlistly-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

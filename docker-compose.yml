@@ -1,0 +1,19 @@
+services:
+  nlistly:
+    build: .
+    image: nlistly:1.0.0
+    env_file:
+      - path: ./.env
+        required: true
+    environment:
+      INSTALLATION_TOKEN: "some-random-32-character-string!"
+    ports:
+      - "8080:3000"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    restart: unless-stopped
+    logging:
+      driver: local

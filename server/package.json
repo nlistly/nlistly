@@ -1,0 +1,51 @@
+{
+  "name": "@nlistly/server",
+  "license": "MIT",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "dev": "NODE_ENV=development tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@azure/msal-node": "7.2.3",
+    "@nlistly/shared": "1.0.0",
+    "@node-saml/node-saml": "5.2.0",
+    "dotenv": "18.0.10",
+    "drizzle-orm": "0.45.4",
+    "exceljs": "4.4.0",
+    "express": "5.3.0",
+    "express-session": "1.19.0",
+    "ldapauth-fork": "6.1.0",
+    "nodemailer": "10.6.1",
+    "passport": "0.7.0",
+    "pg": "8.23.1",
+    "sanitize-html": "2.18.2",
+    "saxes": "6.0.0",
+    "web-push": "4.0.0",
+    "yauzl": "3.4.0"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/express-session": "1.19.0",
+    "@types/ldapjs": "3.0.6",
+    "@types/node": "22.20.5",
+    "@types/passport": "1.0.17",
+    "@types/pg": "8.23.1",
+    "@types/sanitize-html": "2.16.2",
+    "@types/supertest": "7.2.1",
+    "@types/web-push": "3.6.4",
+    "@types/yauzl": "3.4.0",
+    "ldapjs": "3.0.7",
+    "smtp-server": "3.21.7",
+    "supertest": "7.3.2",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "vitest": "5.1.1",
+    "xml-crypto": "6.4.0"
+  }
+}

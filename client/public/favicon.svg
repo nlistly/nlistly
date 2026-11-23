@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <rect width="100" height="100" rx="23" fill="#115E59" />
+  <g transform="translate(12 12) scale(0.76)">
+    <path
+      d="M18 80V48C18 25 35 14 50 14C69 14 82 28 82 48V80"
+      fill="none"
+      stroke="white"
+      stroke-width="19"
+      stroke-linecap="round" />
+    <path
+      d="M18 80V49C18 38 22 29 30 23"
+      fill="none"
+      stroke="#72E2BE"
+      stroke-width="19"
+      stroke-linecap="round" />
+  </g>
+</svg>
