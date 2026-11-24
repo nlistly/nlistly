@@ -191,7 +191,33 @@ describe("historical mapping suggestions", () => {
     expect(result.mapping.columns).toEqual(defaultHistoricalColumns());
     expect(result.warnings.join(" ")).toContain("DES");
     expect(result.warnings.join(" ")).toContain("title differs");
-    expect(result.warnings.join(" ")).toContain("OTHER");
+    expect(result.warnings.join(" ")).toContain(
+      "OTHER: this code is in the catalogue but not in the selected framework revision."
+    );
     expect(result.warnings.join(" ")).toContain("ambiguous");
+  });
+  it("matches a case-only code difference before a title match, retaining literal source keys", () => {
+    const result = suggestHistoricalMapping(
+      [row("deS", "Delivery"), row("DＥS", "Legacy design"), row("DE-S", "Legacy design")],
+      framework,
+      criteria
+    );
+    expect(result.mapping.criteria).toEqual({ deS: 11, DＥS: null, "DE-S": null });
+  });
+  it("does not assign two included case variants of the same code to one criterion", () => {
+    const rows = [row("DES", "Design"), row("des", "Design")];
+    const both = suggestHistoricalMapping(rows, framework, criteria);
+    expect(both.mapping.criteria).toEqual({ DES: 11, des: null });
+    expect(both.warnings.join(" ")).toContain(
+      "des: multiple included source codes differ only by case"
+    );
+
+    const onlyAlias = suggestHistoricalMapping(rows, framework, criteria, {
+      columns: defaultHistoricalColumns(),
+      criteria: {},
+      levels: {},
+      excludedCodes: ["DES"],
+    });
+    expect(onlyAlias.mapping.criteria.des).toBe(11);
   });
 });

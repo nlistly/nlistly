@@ -56,8 +56,11 @@ export function historicalMapping(value: unknown): HistoricalMapping {
     excludedCodes: body.excludedCodes.map((code) => plainText(code, 200, true)),
   };
 }
+export function historicalBatchBody(value: unknown) {
+  return inputObject(value, ["files", "backfill", "reaward", "token"]);
+}
 export function historicalRequest(value: unknown): HistoricalImportRequest {
-  const body = inputObject(value, ["files", "backfill", "reaward", "token"]);
+  const body = historicalBatchBody(value);
   if (
     !Array.isArray(body.files) ||
     !body.files.length ||

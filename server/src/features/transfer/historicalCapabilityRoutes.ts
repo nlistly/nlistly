@@ -2,7 +2,7 @@ import express, { type RequestHandler } from "express";
 import type { HistoricalCapabilityStore } from "../../db/transfer/historicalCapability.js";
 import { CapabilityError } from "../capability/capabilityError.js";
 import { inputObject, pathId, plainText } from "../capability/capabilityInput.js";
-import { historicalMapping } from "./historicalImport.js";
+import { historicalBatchBody, historicalMapping } from "./historicalImport.js";
 
 export function historicalCapabilityRoutes(
   store: HistoricalCapabilityStore,
@@ -96,7 +96,7 @@ export function historicalCapabilityRoutes(
   router.post(
     "/import",
     run(async (req, res) => {
-      const body = inputObject(req.body, ["files", "backfill", "token"]);
+      const body = historicalBatchBody(req.body);
       res.json(await store.importBatch(body, body.token, username(req)));
     })
   );

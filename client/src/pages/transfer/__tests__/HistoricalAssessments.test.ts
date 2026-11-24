@@ -986,6 +986,121 @@ describe("historical assessments", () => {
       false
     );
   });
+  it("recomputes suggestions for the selected framework but preserves explicit mapping decisions", async () => {
+    const original = context.frameworks[0]!;
+    const design = original.snapshot.criteria[0]!;
+    const selected = {
+      ...original,
+      id: 21,
+      snapshot: {
+        ...original.snapshot,
+        competencyId: 11,
+        disciplineId: 3,
+        disciplineName: "Systems",
+        scaleVersionId: 31,
+        criteria: [
+          { ...design, criterionId: 43 },
+          { ...design, criterionId: 41, name: "Planning" },
+          { ...design, criterionId: 42, name: "Review" },
+        ],
+        levels: [
+          { rank: 1, label: "Supported" },
+          { rank: 2, label: "0" },
+        ],
+      },
+    };
+    const row = inspection.rows[0]!;
+    const fetch = api((url) => {
+      if (url.endsWith("/context"))
+        return Promise.resolve(
+          response({
+            ...context,
+            disciplines: [...context.disciplines, { id: 3, name: "Systems" }],
+            frameworks: [original, selected],
+            criteria: [
+              ...context.criteria,
+              { id: 41, code: "PLAN", name: "Planning", disciplineId: 3, scaleVersionId: 31 },
+              { id: 42, code: "REV", name: "Review", disciplineId: 3, scaleVersionId: 31 },
+              { id: 43, code: "DES", name: "Design", disciplineId: 3, scaleVersionId: 31 },
+            ],
+          })
+        );
+      if (url.endsWith("/inspect"))
+        return Promise.resolve(
+          response({
+            ...inspection,
+            rows: [
+              row,
+              { ...row, row: 7, code: "PLAN", title: "Legacy planning" },
+              { ...row, row: 8, code: "REV", title: "Design" },
+            ],
+          })
+        );
+      return undefined;
+    });
+    vi.stubGlobal("fetch", fetch);
+    const wrapper = await mountPage();
+    await flushPromises();
+    await choose(wrapper);
+    const value = (field: string) => control(wrapper, `[data-test="${field}"]`).props("modelValue");
+    expect(value("criterion-PLAN")).toBeNull();
+    expect(value("criterion-REV")).toBe(40);
+    await set(wrapper, "criterion-DES", null);
+    await set(wrapper, "level-Practising", "unassessed");
+
+    await set(wrapper, "framework", 21);
+    expect(value("criterion-PLAN")).toBe(41);
+    expect(value("criterion-REV")).toBe(42);
+    expect(value("criterion-DES")).toBeNull();
+    expect(value("level-0")).toBe(2);
+    expect(value("level-Practising")).toBe("unassessed");
+    expect(value("mapping-confirmed")).toBe(false);
+
+    await set(wrapper, "criterion-DES", 43);
+    await confirmMetadata(wrapper);
+    await button(wrapper, "Check import").trigger("click");
+    await flushPromises();
+    const checked = fetch.mock.calls.find(([url]) => url.endsWith("/preview"));
+    expect(JSON.parse(String(checked?.[1]?.body)).files[0]).toMatchObject({
+      frameworkVersionId: 21,
+      mapping: {
+        criteria: { DES: 43, PLAN: 41, REV: 42 },
+        levels: { "0": 2, Practising: "unassessed" },
+      },
+    });
+  });
+  it("maps the remaining case variant when the duplicate row is excluded in the import dialog", async () => {
+    const row = inspection.rows[0]!;
+    const fetch = api((url) =>
+      url.endsWith("/inspect")
+        ? Promise.resolve(response({ ...inspection, rows: [row, { ...row, row: 7, code: "des" }] }))
+        : undefined
+    );
+    vi.stubGlobal("fetch", fetch);
+    const view = await mountRoutedPage();
+    try {
+      await view.choose();
+      const value = () => control(view.page, '[data-test="criterion-des"]').props("modelValue");
+      expect(value()).toBeNull();
+      const exclude = [
+        ...document.querySelectorAll<HTMLLabelElement>(".v-overlay--active label"),
+      ].find((label) => label.textContent?.trim() === "Exclude source code DES")?.control;
+      expect(exclude).toBeInstanceOf(HTMLInputElement);
+      exclude!.click();
+      await flushPromises();
+      expect(value()).toBe(40);
+
+      await view.confirmMetadata();
+      await view.click("Check import");
+      const checked = fetch.mock.calls.find(([url]) => url.endsWith("/preview"));
+      expect(JSON.parse(String(checked?.[1]?.body)).files[0].mapping).toMatchObject({
+        criteria: { des: 40 },
+        excludedCodes: ["DES"],
+      });
+    } finally {
+      view.dispose();
+    }
+  });
   it.each(["inspect", "match", "preview"] as const)(
     "ignores late %s successes and errors after file replacement or reset",
     async (phase) => {

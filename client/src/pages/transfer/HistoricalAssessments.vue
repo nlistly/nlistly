@@ -726,6 +726,7 @@ type Draft = {
   inspectSequence: number;
   inspectedColumns: string;
   mapping: HistoricalMapping;
+  mappingChoices: Pick<HistoricalMapping, "criteria" | "levels">;
   mappingWarnings: string[];
   mappingConfirmed: boolean;
   employeeQuery: string;
@@ -814,10 +815,14 @@ function updateField<
   if (!writeLocked.value) draft[key] = value;
 }
 function updateCriterion(draft: Draft, code: string, value: number | null) {
-  if (!writeLocked.value) draft.mapping.criteria[code] = value ?? null;
+  if (writeLocked.value) return;
+  draft.mappingChoices.criteria = { ...draft.mappingChoices.criteria, [code]: value ?? null };
+  draft.mapping.criteria[code] = value ?? null;
 }
 function updateLevel(draft: Draft, score: string, value: number | "unassessed" | null) {
-  if (!writeLocked.value) draft.mapping.levels[score] = value ?? null;
+  if (writeLocked.value) return;
+  draft.mappingChoices.levels = { ...draft.mappingChoices.levels, [score]: value ?? null };
+  draft.mapping.levels[score] = value ?? null;
 }
 function updateBackfill(id: number, value: number | null) {
   if (writeLocked.value) return;
@@ -831,10 +836,11 @@ function updateReaward(id: number, confirmed: boolean) {
   else delete reaward.value[String(id)];
 }
 function excludeCode(draft: Draft, code: string, excluded: boolean) {
-  if (!writeLocked.value)
-    draft.mapping.excludedCodes = excluded
-      ? [...new Set([...draft.mapping.excludedCodes, code])]
-      : draft.mapping.excludedCodes.filter((item) => item !== code);
+  if (writeLocked.value) return;
+  draft.mapping.excludedCodes = excluded
+    ? [...new Set([...draft.mapping.excludedCodes, code])]
+    : draft.mapping.excludedCodes.filter((item) => item !== code);
+  refreshMappingSuggestions(draft);
 }
 function readBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -880,6 +886,7 @@ async function selectFiles(value: File | File[] | null) {
     inspectSequence: 0,
     inspectedColumns: "",
     mapping: { columns: defaultHistoricalColumns(), criteria: {}, levels: {}, excludedCodes: [] },
+    mappingChoices: { criteria: {}, levels: {} },
     mappingWarnings: [],
     mappingConfirmed: false,
     employeeQuery: "",
@@ -1235,6 +1242,24 @@ async function checkImport() {
     if (current(mine) && stamp === revision) checking.value = false;
   }
 }
+function refreshMappingSuggestions(draft: Draft) {
+  const framework = frameworkFor(draft);
+  if (!framework || !draft.inspection) return;
+  // A prior suggestion (including an unmatched null) is not an operator's choice.
+  const suggested = suggestHistoricalMapping(
+    draft.inspection.rows,
+    framework.snapshot,
+    context.value?.criteria ?? [],
+    {
+      columns: draft.mapping.columns,
+      excludedCodes: draft.mapping.excludedCodes,
+      ...draft.mappingChoices,
+    },
+    draft.profileMapping ?? undefined
+  );
+  draft.mapping = suggested.mapping;
+  draft.mappingWarnings = suggested.warnings;
+}
 function changeFramework(draft: Draft, id: number | null) {
   if (writeLocked.value) return;
   draft.frameworkVersionId = id;
@@ -1251,17 +1276,7 @@ function changeFramework(draft: Draft, id: number | null) {
     draft.profileName = "";
     draft.profileMapping = null;
   }
-  if (framework && draft.inspection) {
-    const suggested = suggestHistoricalMapping(
-      draft.inspection.rows,
-      framework.snapshot,
-      context.value?.criteria ?? [],
-      draft.mapping,
-      draft.profileMapping ?? undefined
-    );
-    draft.mapping = suggested.mapping;
-    draft.mappingWarnings = suggested.warnings;
-  }
+  refreshMappingSuggestions(draft);
 }
 function changeColumn(draft: Draft, key: keyof HistoricalColumns, value: string | null) {
   if (writeLocked.value) return;
@@ -1302,18 +1317,7 @@ async function reinspect(draft: Draft, initial = false) {
       draft.assessorLabel = value.suggestedAssessor ?? "";
       draft.employeeQuery = value.namecode ?? "";
     }
-    const framework = frameworkFor(draft);
-    if (framework) {
-      const suggested = suggestHistoricalMapping(
-        value.rows,
-        framework.snapshot,
-        context.value?.criteria ?? [],
-        draft.mapping,
-        draft.profileMapping ?? undefined
-      );
-      draft.mapping = suggested.mapping;
-      draft.mappingWarnings = suggested.warnings;
-    }
+    refreshMappingSuggestions(draft);
     if (!hadInspection && draft.employeeQuery) await matchIdentity(draft, "employee");
   } catch (error) {
     if (valid()) draft.error = message(error);
@@ -1349,6 +1353,7 @@ function adoptProfileMapping(draft: Draft, profile: HistoricalImportContext["pro
   draft.profileName = profile.name;
   draft.profileMapping = JSON.parse(JSON.stringify(profile.mapping)) as HistoricalMapping;
   if (!framework) return;
+  draft.mappingChoices = { criteria: {}, levels: {} };
   const suggested = suggestHistoricalMapping(
     draft.inspection?.rows ?? [],
     framework.snapshot,

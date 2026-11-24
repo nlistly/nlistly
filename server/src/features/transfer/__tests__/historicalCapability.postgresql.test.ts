@@ -6,10 +6,10 @@ import { DEFAULT_HISTORICAL_COLUMNS } from "../historicalWorkbook.js";
 import request from "supertest";
 import { createCapabilityDevelopmentStore } from "../../../db/capability/capabilityDevelopment.js";
 import { readHistoricalObservations } from "../../../db/transfer/historicalObservations.js";
-import { employees } from "../../../db/schema.js";
+import { employeeCompetencyAwards, employees } from "../../../db/schema.js";
 import { eq } from "drizzle-orm";
 import type { QueryResultRow as RowDataPacket } from "pg";
-import type { HistoricalImportRequest } from "@nlistly/shared";
+import type { HistoricalImportRequest, HistoricalPreview } from "@nlistly/shared";
 vi.mock("../../../db/index.js", () => ({ db: undefined, checkDatabase: async () => false }));
 const url = process.env.POSTGRES_TEST_DATABASE_URL;
 describe.skipIf(!url)("historical imports on real PostgreSQL", () => {
@@ -287,6 +287,84 @@ describe.skipIf(!url)("historical imports on real PostgreSQL", () => {
       .send({ filename: "TEST.xlsx", content: (await historicalWorkbook()).toString("base64") })
       .expect(403);
     await request(f.app("lead")).get("/api/data-transfer/historical/records").expect(401);
+  });
+  it("imports the checked re-award selection through the mounted API", async () => {
+    const { store, data, frame } = await batchFor();
+    const lead = await f.agent("lead");
+    const endpoint = "/api/data-transfer/historical";
+    const check = async (batch: HistoricalImportRequest) =>
+      (await lead.post(`${endpoint}/preview`).send(batch).expect(200)).body as HistoricalPreview;
+    const submit = (batch: HistoricalImportRequest, token?: string) =>
+      lead.post(`${endpoint}/import`).send({ ...batch, token });
+    const awards = () =>
+      f.database.select().from(employeeCompetencyAwards).orderBy(employeeCompetencyAwards.id);
+    const competencyId = frame.snapshot.competencyId;
+    const consent = { ...data, reaward: { "1": competencyId } };
+
+    // The UI can include consent even when no qualification has previously been revoked.
+    const first = await check(consent);
+    expect(first.employees).toMatchObject([{ status: "imported", qualification: "set" }]);
+    const imported = await submit(consent, first.token);
+    expect({ status: imported.status, body: imported.body }).toMatchObject({
+      status: 200,
+      body: [{ employeeId: 1, imported: 1, qualification: "set" }],
+    });
+    const [original] = await awards();
+    expect(original).toBeDefined();
+    await lead
+      .post(`/api/capability/awards/${original!.id}/revoke`)
+      .send({
+        version: original!.version,
+        reason: "Synthetic revocation",
+        replacementAwardId: null,
+      })
+      .expect(200);
+    const revoked = await awards();
+
+    const next = { ...data, files: [{ ...data.files[0]!, assessmentDate: "2024-06-30" }] };
+    const evidenceOnly = await check(next);
+    expect(evidenceOnly.employees).toMatchObject([{ qualification: "revoked_conflict" }]);
+    const reaward = { ...next, reaward: consent.reaward };
+    const checked = await check(reaward);
+    expect(checked.employees).toMatchObject([{ status: "imported", qualification: "reawarded" }]);
+    await submit(reaward)
+      .expect(409)
+      .expect(({ body }) => {
+        expect(body.code).toBe("preview_required");
+      });
+    await submit(reaward, evidenceOnly.token)
+      .expect(409)
+      .expect(({ body }) => {
+        expect(body.code).toBe("preview_changed");
+      });
+    await submit({ ...reaward, reaward: { "1": competencyId + 1 } }, checked.token).expect(400);
+    const unknownField = { ...reaward, unexpected: true };
+    await submit(unknownField, checked.token).expect(400);
+    expect(await awards()).toEqual(revoked);
+    expect(await store.list("subject")).toHaveLength(1);
+
+    await submit(reaward, checked.token).expect(200, [
+      {
+        employeeId: 1,
+        status: "imported",
+        imported: 1,
+        skipped: 0,
+        qualification: "reawarded",
+        errors: [],
+      },
+    ]);
+    const records = await store.list("subject");
+    expect(records).toHaveLength(2);
+    expect(await awards()).toEqual([
+      ...revoked,
+      expect.objectContaining({
+        competencyId,
+        revokedAt: null,
+        reviewId: null,
+        historicalAssessmentId: records.find((record) => record.assessmentDate === "2024-06-30")!
+          .id,
+      }),
+    ]);
   });
   it("reads historical list metadata without loading assessment narratives or full framework snapshots", async () => {
     const { store, data } = await batchFor();
