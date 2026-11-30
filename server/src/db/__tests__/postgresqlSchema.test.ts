@@ -13,7 +13,7 @@ import * as schema from "../schema.js";
 describe("PostgreSQL schema foundation", () => {
   it("defines every application table using the PostgreSQL dialect", () => {
     const tables = Object.values(schema).filter(isTable);
-    expect(tables).toHaveLength(60);
+    expect(tables).toHaveLength(62);
     expect(tables.map(getTableName)).toEqual(
       expect.arrayContaining([
         "capability_skill_categories",
@@ -22,6 +22,8 @@ describe("PostgreSQL schema foundation", () => {
         "capability_skill_requests",
         "push_subscriptions",
         "push_deliveries",
+        "offer_events",
+        "offer_reads",
       ])
     );
     for (const table of tables) expect(is(table, PgTable), getTableName(table)).toBe(true);

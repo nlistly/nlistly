@@ -2,13 +2,14 @@
   <v-card
     class="applicant-card pa-3"
     :class="{ dragging }"
-    draggable="true"
+    :draggable="draggable"
     role="button"
     tabindex="0"
     @dragstart="$emit('dragstart')"
     @dragend="$emit('dragend')"
     @click="$emit('open')"
-    @keydown.enter.prevent="$emit('open')">
+    @keydown.enter.prevent="$emit('open')"
+    @keydown.space.prevent="$emit('open')">
     <div class="d-flex align-center ga-3">
       <v-avatar class="text-label-small" color="primary" size="30">
         {{ initials(applicant) }}
@@ -22,6 +23,15 @@
           v-if="applicant.currentOrganisation || applicant.currentRole">
           {{ [applicant.currentRole, applicant.currentOrganisation].filter(Boolean).join(" · ") }}
         </div>
+      </div>
+      <div
+        v-if="$slots.actions"
+        class="ml-auto align-self-start flex-shrink-0"
+        data-test="card-actions"
+        @click.stop
+        @keydown.stop
+        @dragstart.stop.prevent>
+        <slot name="actions" />
       </div>
     </div>
     <div class="d-flex flex-column mt-2 pt-2" v-if="scores">
@@ -65,12 +75,19 @@ withDefaults(
     applicant: Applicant;
     stageName: string;
     dragging?: boolean;
+    draggable?: boolean;
     interviewType?: "technical" | "soft-skills";
     interviewLabel?: string;
     chips: { label: string; color: string; icon?: string }[];
     scores?: { technical: number | null; softSkills: number | null };
   }>(),
-  { dragging: false, interviewType: undefined, interviewLabel: undefined, scores: undefined }
+  {
+    dragging: false,
+    draggable: true,
+    interviewType: undefined,
+    interviewLabel: undefined,
+    scores: undefined,
+  }
 );
 
 function formatScore(value: number | null | undefined): string {
@@ -99,6 +116,9 @@ defineEmits<{
 
 .applicant-card.dragging {
   opacity: 0.45;
+}
+.applicant-card[draggable="false"] {
+  cursor: pointer;
 }
 
 .applicant-name-wrap {

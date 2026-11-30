@@ -9,6 +9,7 @@ const allEvents: PushEventType[] = [
   "publish_notes",
   "review_results",
   "final_assessments",
+  "offer_updates",
 ];
 const publicKey = "B".repeat(87);
 const sessionEpoch = "a".repeat(64);

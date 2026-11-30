@@ -19,6 +19,7 @@ const counters: HomeActionCounters = {
   reviewResults: zero,
   finalAssessments: zero,
   offerApplicants: zero,
+  offerUpdates: zero,
 };
 
 describe("Administrator Home summaries", () => {

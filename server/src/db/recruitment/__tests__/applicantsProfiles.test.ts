@@ -126,7 +126,8 @@ describe("application/applicant persistence boundary", () => {
   it("keeps identity/history when an application is removed or moved to Hired", async () => {
     const store = createApplicantStore();
     await store.create(10, input, "recruiter");
-    await store.changeWorkflowState(1, 8, "recruiter");
+    // Retained legacy Hired status is not employment or an offer-event history.
+    fixture.rows.rar_applicants[0]!.workflowStateId = 8;
     expect(fixture.rows.applicants?.[1]?.employeeId).toBeNull();
     expect(fixture.rows.employees).toHaveLength(1);
     await expect(store.remove(1, "recruiter")).rejects.toMatchObject({

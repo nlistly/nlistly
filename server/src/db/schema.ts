@@ -592,8 +592,55 @@ export const rarApplicants = pgTable(
   ]
 );
 
-/** Application-scoped thread, not private scored interview evidence. Author-only
- * edits/deletes compare employee IDs; separate applications never share a thread. */
+/** Append-only offer discussion and outcomes; retry identity is scoped to its author/application. */
+export const offerEvents = pgTable(
+  "offer_events",
+  {
+    id: id(),
+    rarApplicantId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => rarApplicants.id, { onDelete: "restrict" }),
+    employeeId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => employees.id, { onDelete: "restrict" }),
+    kind: varchar({ length: 20 }).$type<import("@nlistly/shared").OfferEventKind>().notNull(),
+    body: text().notNull(),
+    requestId: varchar({ length: 36 }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("offer_event_retry").on(t.rarApplicantId, t.employeeId, t.requestId),
+    index("offer_event_application").on(t.rarApplicantId, t.id),
+    check("offer_event_kind", sql`${t.kind} in ('message','negotiating','accepted','declined')`),
+    check("offer_event_body", sql`length(${t.body}) <= 2000`),
+    check(
+      "offer_events_unsigned",
+      sql`${t.id} between 0 and 4294967295 and ${t.rarApplicantId} between 0 and 4294967295 and ${t.employeeId} between 0 and 4294967295`
+    ),
+  ]
+);
+
+export const offerReads = pgTable(
+  "offer_reads",
+  {
+    rarApplicantId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => rarApplicants.id, { onDelete: "restrict" }),
+    employeeId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => employees.id, { onDelete: "restrict" }),
+    lastReadEventId: bigint({ mode: "number" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.rarApplicantId, t.employeeId] }),
+    check(
+      "offer_reads_unsigned",
+      sql`${t.rarApplicantId} between 0 and 4294967295 and ${t.employeeId} between 0 and 4294967295 and ${t.lastReadEventId} between 0 and 4294967295`
+    ),
+  ]
+);
+
+/** Application-scoped notes, distinct from private scored interview evidence. */
 export const applicantNotes = pgTable(
   "applicant_notes",
   {

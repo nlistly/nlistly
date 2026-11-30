@@ -111,6 +111,8 @@ import {
   type HomeActionStore,
 } from "../db/recruitment/homeActions.js";
 import { parseHomeActionQuery } from "../features/recruitment/homeActionQuery.js";
+import { createOfferStore, type OfferStore } from "../db/recruitment/offers.js";
+import { createOfferRoutes } from "../features/recruitment/offerRoutes.js";
 import { createEmployeeStore, type EmployeeStore } from "../db/people/employees.js";
 import { validateEmployeeInput } from "../features/people/employeeInput.js";
 import { CapabilityError } from "../features/capability/capabilityError.js";
@@ -206,6 +208,7 @@ export type AppOptions = {
   applicantStore?: ApplicantStore;
   applicantProfileStore?: ApplicantProfileStore;
   applicantNoteStore?: ApplicantNoteStore;
+  offerStore?: OfferStore;
   interviewStore?: InterviewStore;
   interviewJobStore?: InterviewJobStore;
   interviewChatStore?: InterviewChatStore;
@@ -1965,7 +1968,7 @@ export function createApp(options: AppOptions = {}) {
   app.get(
     "/api/rars/:rarId/final-assessment",
     requireAuthentication,
-    requirePermissions("manage:review-decisions"),
+    requirePermissions("manage:applicants"),
     async (request, response, next) => {
       try {
         const rarId = parseId(request.params.rarId);
@@ -2057,6 +2060,16 @@ export function createApp(options: AppOptions = {}) {
         next(error);
       }
     }
+  );
+
+  app.use(
+    "/api/applicants",
+    createOfferRoutes({
+      store: options.offerStore ?? createOfferStore(),
+      requireAuthentication,
+      requirePermission: requirePermissions("manage:applicants"),
+      username: adminUser,
+    })
   );
 
   // Applicant commentary uses board authority, unlike panel-private interview evidence.

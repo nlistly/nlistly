@@ -19,6 +19,7 @@ const allEvents: PushEventType[] = [
   "publish_notes",
   "review_results",
   "final_assessments",
+  "offer_updates",
 ];
 const account = (employeeId = 42): CurrentUser => ({
   username: `user${employeeId}`,
@@ -325,7 +326,7 @@ describe("real notification account settings", () => {
     expect(f.registration.pushManager.subscribe).not.toHaveBeenCalled();
   });
 
-  it("shows five default categories and enables only after a user action with verified readback", async () => {
+  it("shows six default categories and enables only after a user action with verified readback", async () => {
     const f = browser();
     const page = await mountSettings();
     expect(page.findAll("h2").map((heading) => heading.text())).toEqual([
@@ -334,7 +335,7 @@ describe("real notification account settings", () => {
     ]);
     expect(page.get('[role="status"]').text()).toContain("Not enabled");
     const checkboxes = page.findAll('input[type="checkbox"]');
-    expect(checkboxes).toHaveLength(5);
+    expect(checkboxes).toHaveLength(6);
     expect(checkboxes.every((checkbox) => (checkbox.element as HTMLInputElement).checked)).toBe(
       true
     );

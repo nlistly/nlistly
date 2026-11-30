@@ -13,6 +13,7 @@ const eventTitles: Record<PushEventType, string> = {
   publish_notes: "Publish notes",
   review_results: "Review results",
   final_assessments: "Final assessments",
+  offer_updates: "Offer updates",
 };
 export const pushEventOptions = PUSH_EVENT_TYPES.map((value) => ({
   value,

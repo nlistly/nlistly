@@ -5,6 +5,7 @@ export const EMAIL_EVENT_TYPES = [
   "publish_notes",
   "review_results",
   "final_assessments",
+  "offer_updates",
 ] as const;
 export type EmailEventType = (typeof EMAIL_EVENT_TYPES)[number];
 export type EmailCadence = "disabled" | "immediate" | "daily" | "weekly" | "digest";

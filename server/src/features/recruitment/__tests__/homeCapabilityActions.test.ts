@@ -18,6 +18,7 @@ const counters: HomeActionCounters = {
   reviewResults: zero,
   finalAssessments: zero,
   offerApplicants: zero,
+  offerUpdates: zero,
 };
 const counts: CapabilityHomeCounts = {
   overdue: 2,

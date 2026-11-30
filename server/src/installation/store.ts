@@ -330,7 +330,12 @@ type Assets = {
   manifest: Manifest;
   statements: string[];
   seeds: string[];
+  compatibility: SchemaCompatibility[];
 };
+type SchemaCompatibility = { when: number; hash: string; before: Row[][]; after: Row[][] };
+// Pin the reviewed PostgreSQL metadata delta without changing the deployed baseline.
+const OFFER_COMPATIBILITY_WHEN = 1796010600000;
+const OFFER_COMPATIBILITY_HASH = "963f110c34d5ee56615efd7a4fab58e9da523908f05423521402f479d4ff80a6";
 
 export function createInstallationStore(pool: Pool, options?: { assetsDirectory?: string }) {
   const assetsDirectory =
@@ -417,7 +422,19 @@ export function createInstallationStore(pool: Pool, options?: { assetsDirectory?
           !manifest.expectedMetadata[0]?.some((row) => row.TABLE_NAME === "installation_control")
         )
           throw blocked();
-        return { manifest, statements, seeds };
+        let compatibility: SchemaCompatibility[] = [];
+        if (files.at(-1)!.folderMillis >= OFFER_COMPATIBILITY_WHEN) {
+          const asset = JSON.parse(
+            await readFile(join(assetsDirectory, "offer-schema-compatibility.json"), "utf8")
+          ) as { format: number; migrations: SchemaCompatibility[] };
+          if (sha256(JSON.stringify(asset)) !== OFFER_COMPATIBILITY_HASH) throw blocked();
+          compatibility = asset.migrations;
+          for (const entry of compatibility) {
+            if (!files.some((file) => file.folderMillis === entry.when && file.hash === entry.hash))
+              throw blocked();
+          }
+        }
+        return { manifest, statements, seeds, compatibility };
       } catch {
         throw new InstallationError(
           503,
@@ -480,7 +497,7 @@ export function createInstallationStore(pool: Pool, options?: { assetsDirectory?
         "PostgreSQL application objects are not owned by the runtime/migration service account or an inherited owner role. Schema CREATE alone does not grant runtime access or ALTER privileges. Ask the database administrator to verify object ownership and DATABASE_USERNAME (or DATABASE_URL) in this dedicated database, then retry; do not reset installation metadata."
       );
     const row = await control(connection);
-    const { manifest } = await assets();
+    const { manifest, compatibility } = await assets();
     if (
       row.baselineHash !== manifest.baselineHash ||
       Number(row.baselineWhen) !== manifest.coveredWhen ||
@@ -507,7 +524,21 @@ export function createInstallationStore(pool: Pool, options?: { assetsDirectory?
       if (metadataHash(actual) !== metadataHash(manifest.expectedMetadata)) throw blocked();
     } else {
       const baselineRelations = new Set(manifest.expectedMetadata[0]!.map((row) => row.TABLE_NAME));
-      for (const [index, expected] of manifest.expectedMetadata.entries()) {
+      const expectedMetadata = manifest.expectedMetadata.map((group) => [...group]);
+      for (const change of compatibility.filter((entry) => entry.when <= latest)) {
+        for (const [index, before] of change.before.entries()) {
+          const expected = expectedMetadata[index]!;
+          for (const removed of before) {
+            const position = expected.findIndex(
+              (row) => JSON.stringify(row) === JSON.stringify(removed)
+            );
+            if (position < 0) throw blocked();
+            expected.splice(position, 1);
+          }
+          expected.push(...change.after[index]!);
+        }
+      }
+      for (const [index, expected] of expectedMetadata.entries()) {
         const observed = new Set(actual[index]!.map((row) => JSON.stringify(row)));
         if (expected.some((row) => !observed.has(JSON.stringify(row)))) throw blocked();
         const required = new Set(expected.map((row) => JSON.stringify(row)));

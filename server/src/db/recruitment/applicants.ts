@@ -19,6 +19,8 @@ import type {
 import {
   auditEvents,
   applicantNotes,
+  offerEvents,
+  offerReads,
   applicantProfiles,
   interviewPanelMembers,
   interviewQuestionAnswers,
@@ -32,6 +34,14 @@ import {
 } from "../schema.js";
 import { db as productionDb } from "../index.js";
 import { CapabilityError } from "../../features/capability/capabilityError.js";
+import {
+  canSelectForOffer,
+  OFFER_STATE,
+  HIRED_STATE,
+  REJECTED_OFFER_STATE,
+  type SecurityRole,
+} from "@nlistly/shared";
+import { employees } from "../schema.js";
 
 type Database = typeof productionDb;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -191,6 +201,17 @@ async function changeOneWorkflowState(
   workflowStateId: number,
   username: string
 ) {
+  const [identity] = await db
+    .select({ rarId: rarApplicants.rarId })
+    .from(rarApplicants)
+    .where(and(eq(rarApplicants.id, id), operationalApplicationPredicate()));
+  if (!identity) return undefined;
+  const [rar] = await db
+    .select({ quantity: rars.quantity })
+    .from(rars)
+    .where(and(eq(rars.id, identity.rarId), operationalRarPredicate()))
+    .for("update");
+  if (!rar) return undefined;
   const [existing] = await db
     .select()
     .from(rarApplicants)
@@ -214,6 +235,43 @@ async function changeOneWorkflowState(
     .select({ name: workflowStates.name })
     .from(workflowStates)
     .where(eq(workflowStates.id, existing.workflowStateId));
+  if ([HIRED_STATE, REJECTED_OFFER_STATE].includes(afterState.name)) {
+    throw new CapabilityError(
+      409,
+      "offer_outcome_required",
+      "Record the candidate response through offer management so its history and notifications are retained."
+    );
+  }
+  if (afterState.name === OFFER_STATE && beforeState?.name !== OFFER_STATE) {
+    const [actor] = await db
+      .select({ role: employees.securityRole })
+      .from(employees)
+      .where(eq(employees.id, currentOperationalScope()!.actorEmployeeId));
+    if (!canSelectForOffer(actor?.role as SecurityRole | null))
+      throw new CapabilityError(
+        403,
+        "offer_selection_denied",
+        "Only managers can select candidates for offer."
+      );
+    if (beforeState?.name !== HIRED_STATE) {
+      const [used] = await db
+        .select({ n: count() })
+        .from(rarApplicants)
+        .innerJoin(workflowStates, eq(rarApplicants.workflowStateId, workflowStates.id))
+        .where(
+          and(
+            eq(rarApplicants.rarId, identity.rarId),
+            inArray(workflowStates.name, [OFFER_STATE, HIRED_STATE])
+          )
+        );
+      if ((used?.n ?? 0) >= rar.quantity)
+        throw new CapabilityError(
+          409,
+          "offer_capacity",
+          "All positions are occupied by offers or hired candidates."
+        );
+    }
+  }
   await db
     .update(rarApplicants)
     .set({ workflowStateId })
@@ -526,6 +584,17 @@ export function createApplicantStore(db: Database = productionDb): ApplicantStor
             "An applicant can only be deleted while they are in the New state."
           );
         }
+        const [offerHistory] = await db
+          .select({ id: offerEvents.id })
+          .from(offerEvents)
+          .where(eq(offerEvents.rarApplicantId, id))
+          .limit(1);
+        if (offerHistory)
+          throw new CapabilityError(
+            409,
+            "application_has_offer_history",
+            "This application has retained offer history and cannot be deleted."
+          );
         // Application-owned notes are removed atomically with an unused application.
         await db.delete(applicantNotes).where(eq(applicantNotes.rarApplicantId, id));
         await db
@@ -657,6 +726,23 @@ export function createApplicantStore(db: Database = productionDb): ApplicantStor
       }
 
       const breakdowns = buildRoundBreakdowns(answerRows, panelSizes);
+      const ids = applicants.map((applicant) => applicant.id);
+      const events = await db
+        .select({
+          id: offerEvents.id,
+          applicantId: offerEvents.rarApplicantId,
+          kind: offerEvents.kind,
+          employeeId: offerEvents.employeeId,
+        })
+        .from(offerEvents)
+        .where(inArray(offerEvents.rarApplicantId, ids))
+        .orderBy(asc(offerEvents.id));
+      const actor = currentOperationalScope()?.actorEmployeeId ?? 0;
+      const reads = await db
+        .select({ applicantId: offerReads.rarApplicantId, cursor: offerReads.lastReadEventId })
+        .from(offerReads)
+        .where(and(inArray(offerReads.rarApplicantId, ids), eq(offerReads.employeeId, actor)));
+      const cursors = new Map(reads.map((row) => [row.applicantId, row.cursor]));
       return applicants.map((applicant) => {
         const rounds = breakdowns.get(applicant.id);
         const technical = rounds?.technical ?? null;
@@ -666,6 +752,20 @@ export function createApplicantStore(db: Database = productionDb): ApplicantStor
           technicalAverage: technical?.average ?? null,
           softSkillsAverage: softSkills?.average ?? null,
           rounds: { technical, "soft-skills": softSkills },
+          hasOfferHistory: events.some((event) => event.applicantId === applicant.id),
+          unreadOfferUpdates: events.some(
+            (event) =>
+              event.applicantId === applicant.id &&
+              event.employeeId !== actor &&
+              event.id > (cursors.get(applicant.id) ?? 0)
+          ),
+          offerStatus:
+            [...events]
+              .reverse()
+              .find((event) => event.applicantId === applicant.id && event.kind !== "message")
+              ?.kind === "negotiating"
+              ? ("negotiating" as const)
+              : ("pending" as const),
         };
       });
     },

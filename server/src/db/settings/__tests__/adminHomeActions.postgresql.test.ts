@@ -27,6 +27,7 @@ const counters: HomeActionCounters = {
   reviewResults: zero,
   finalAssessments: zero,
   offerApplicants: zero,
+  offerUpdates: zero,
 };
 
 describe.skipIf(!explicit)("Administrator Home counts on owned PostgreSQL", () => {

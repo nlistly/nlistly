@@ -305,6 +305,16 @@
             <v-icon>mdi-close</v-icon>
           </v-btn>
         </div>
+        <v-btn
+          v-if="
+            can('manage:applicants') &&
+            ['Offer', 'Hired', 'Rejected - Offer'].includes(drawerApplicant.workflowStateName ?? '')
+          "
+          class="mx-5 my-2 flex-0-0"
+          :to="`/hiring-decisions/${drawerApplicant.rarId}?applicantId=${drawerApplicant.id}`"
+          prepend-icon="mdi-handshake-outline">
+          {{ drawerApplicant.workflowStateName === "Offer" ? "Manage offer" : "Offer history" }}
+        </v-btn>
         <v-select
           class="mx-5 my-2 flex-0-0"
           :model-value="null"
@@ -980,8 +990,6 @@ import {
   describeAuditDetails,
   DEFAULT_TIME_ZONE,
   FINAL_ASSESSMENT_STATE,
-  HIRED_STATE,
-  OFFER_STATE,
   instantAt,
   panelHistoryReasons,
   ROTATION_WINDOW_MONTHS,
@@ -1526,8 +1534,6 @@ function goToInterview(interview: Interview) {
   router.push(carryHomeActionContext(`/interviews/${interview.id}`, route));
 }
 
-const FINAL_ASSESSMENT_BOARD_STATES: string[] = [FINAL_ASSESSMENT_STATE, OFFER_STATE, HIRED_STATE];
-
 const interviewLockReason = computed(() => {
   if (drawerInterview.value?.reviewDecided)
     return "This interview cannot be rescheduled or cancelled because a review decision has been recorded.";
@@ -1567,14 +1573,18 @@ const scheduleBlockedReason = computed(() => {
 });
 
 const canOpenFinalAssessments = computed(
-  () =>
-    FINAL_ASSESSMENT_BOARD_STATES.includes(drawerStageName.value) && can("manage:review-decisions")
+  () => drawerStageName.value === FINAL_ASSESSMENT_STATE && can("manage:applicants")
 );
 
 function goToFinalAssessments() {
   const rarId = selectedRar.value?.id ?? route.params.rarId;
   if (!rarId) return;
-  router.push(carryHomeActionContext(`/final-assessments/${rarId}`, route));
+  router.push(
+    carryHomeActionContext(
+      `/hiring-decisions/${rarId}${drawerApplicant.value ? `?applicantId=${drawerApplicant.value.id}` : ""}`,
+      route
+    )
+  );
 }
 
 function goToReview(applicant: Applicant) {

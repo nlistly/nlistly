@@ -13,6 +13,7 @@ const allEvents: PushEventType[] = [
   "publish_notes",
   "review_results",
   "final_assessments",
+  "offer_updates",
 ];
 const sources = Object.fromEntries(
   Object.entries({

@@ -176,7 +176,9 @@ const actionHint = computed(() => {
     case "schedule-interviews":
       return "These applicants have passed the screen - book a date and panel for each.";
     case "offer-applicants":
-      return "These applicants have an offer - open their RAR's board to see them in context.";
+      return "Record acceptance, discuss negotiations with the hiring manager, or close a declined offer.";
+    case "offer-updates":
+      return "Read the latest offer discussion or outcome. For declined offers, consider other applicants in the RAR.";
     case "upcoming-interviews":
       return "These are on the calendar. Open one to prepare and add your notes.";
     case "publish-notes":
@@ -193,22 +195,30 @@ const actionHint = computed(() => {
 const kind = computed<"applicant" | "interview" | "schedule">(() =>
   props.action.id === "screen-cvs" || props.action.id === "final-assessments"
     ? "applicant"
-    : props.action.id === "schedule-interviews" || props.action.id === "offer-applicants"
+    : ["schedule-interviews", "offer-applicants", "offer-updates"].includes(props.action.id)
       ? "schedule"
       : "interview"
 );
 
 const candidateListTitle = computed(() =>
-  props.action.id === "offer-applicants"
-    ? `${rows.value.length} applicant${rows.value.length === 1 ? "" : "s"} at offer`
-    : `${rows.value.length} applicant${rows.value.length === 1 ? "" : "s"} to schedule`
+  props.action.id === "offer-updates"
+    ? `${rows.value.length} applicant${rows.value.length === 1 ? "" : "s"} with offer updates`
+    : props.action.id === "offer-applicants"
+      ? `${rows.value.length} applicant${rows.value.length === 1 ? "" : "s"} at offer`
+      : `${rows.value.length} applicant${rows.value.length === 1 ? "" : "s"} to schedule`
 );
 
 const candidateActionLabel = computed(() =>
-  props.action.id === "offer-applicants" ? "Applicant board" : "Schedule"
+  props.action.id === "offer-applicants"
+    ? "Manage offer"
+    : props.action.id === "offer-updates"
+      ? "Read update"
+      : "Schedule"
 );
 
 function candidateRowLink(item: HomeActionScheduleItem): string {
+  if (["offer-applicants", "offer-updates"].includes(props.action.id))
+    return `/hiring-decisions/${item.rarId}?applicantId=${item.applicantId}#${props.action.id}`;
   return `/rar/${item.rarId}?applicantId=${item.applicantId}`;
 }
 
@@ -222,7 +232,9 @@ const applicantActionLabel = computed(() =>
 
 const applicantRowLink = computed(
   () => (id: number) =>
-    props.action.id === "final-assessments" ? `/final-assessments/${id}` : `/rar/${id}`
+    props.action.id === "final-assessments"
+      ? `/hiring-decisions/${id}#final-assessments`
+      : `/rar/${id}`
 );
 
 const interviewActionLabel = computed(() =>

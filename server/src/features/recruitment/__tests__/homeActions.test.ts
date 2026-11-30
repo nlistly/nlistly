@@ -72,8 +72,13 @@ function makeFakeCounters() {
     reviewResults: 0,
     finalAssessments: 0,
     offerApplicants: 0,
+    offerUpdates: 0,
   };
   const counters: HomeActionCounters = {
+    offerUpdates: async () => {
+      calls.offerUpdates++;
+      return 8;
+    },
     screenCvs: async () => {
       calls.screenCvs++;
       return 1;
@@ -142,7 +147,7 @@ describe("createHomeActionStore().compute", () => {
     const { counters } = makeFakeCounters();
     for (const role of ["recruiter", "manager", "admin"] as const) {
       const response = await createHomeActionStore(counters).compute(7, role, NOW);
-      const offer = response.actions.find((action) => action.label === "Applicants at offer");
+      const offer = response.actions.find((action) => action.label === "Offers to manage");
       expect(offer?.id).toBe("offer-applicants");
       expect(canRoleSeeAction(role, "offer-applicants")).toBe(true);
     }
@@ -172,6 +177,7 @@ describe("createHomeActionStore().compute", () => {
       ACTION_IDS.UPCOMING_INTERVIEWS,
       ACTION_IDS.PUBLISH_NOTES,
       ACTION_IDS.OFFER_CANDIDATES,
+      ACTION_IDS.OFFER_UPDATES,
     ]);
     expect(calls.scheduleInterviews).toBe(1);
     expect(calls.offerApplicants).toBe(1);
@@ -179,7 +185,7 @@ describe("createHomeActionStore().compute", () => {
     expect(calls.finalAssessments).toBe(0);
   });
 
-  it("a manager gets all seven actions and consults every counter exactly once", async () => {
+  it("a manager gets all eight actions and consults every counter exactly once", async () => {
     const { counters, calls } = makeFakeCounters();
     const response = await createHomeActionStore(counters).compute(7, "manager", NOW);
 
@@ -192,6 +198,7 @@ describe("createHomeActionStore().compute", () => {
       ACTION_IDS.REVIEW_RESULTS,
       ACTION_IDS.FINAL_ASSESSMENTS,
       ACTION_IDS.OFFER_CANDIDATES,
+      ACTION_IDS.OFFER_UPDATES,
     ]);
     expect(calls).toEqual({
       screenCvs: 1,
@@ -201,6 +208,7 @@ describe("createHomeActionStore().compute", () => {
       reviewResults: 1,
       finalAssessments: 1,
       offerApplicants: 1,
+      offerUpdates: 1,
     });
   });
 
@@ -227,6 +235,7 @@ describe("createHomeActionStore().compute", () => {
       reviewResults: async () => 0,
       finalAssessments: async () => 0,
       offerApplicants: async () => 0,
+      offerUpdates: async () => 0,
     };
     const response = await createHomeActionStore(zeroed).compute(7, "user", NOW);
     expect(idsOf(response)).toHaveLength(2);

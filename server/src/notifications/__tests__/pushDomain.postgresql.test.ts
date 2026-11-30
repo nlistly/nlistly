@@ -18,7 +18,9 @@ vi.mock("dotenv", () => {
 
 const url = process.env.POSTGRES_TEST_DATABASE_URL;
 const clock = () => new Date("2026-11-12T00:00:00Z");
-const targets: Record<EmailEventType, EmailTask> = {
+// Offer updates have separate real-engine coverage in offers.postgresql.test.ts.
+const legacyTypes = EMAIL_EVENT_TYPES.filter((type) => type !== "offer_updates");
+const targets: Record<Exclude<EmailEventType, "offer_updates">, EmailTask> = {
   screen_cvs: { type: "screen_cvs", key: "10", recipientId: 1 },
   panel_assigned: { type: "panel_assigned", key: "20:30", recipientId: 3 },
   publish_notes: { type: "publish_notes", key: "21", recipientId: 3 },
@@ -31,6 +33,7 @@ const paths: Record<EmailEventType, string> = {
   publish_notes: "/interviews/21",
   review_results: "/interview-review/technical/102",
   final_assessments: "/final-assessments/10",
+  offer_updates: "/offers/101",
 };
 
 describe.skipIf(!url)("push task authority on explicit owned PostgreSQL 18", () => {
@@ -235,7 +238,7 @@ describe.skipIf(!url)("push task authority on explicit owned PostgreSQL 18", () 
   });
 
   it.each(
-    EMAIL_EVENT_TYPES.flatMap((type) =>
+    legacyTypes.flatMap((type) =>
       [null, "invalid mailbox\r\nheader"].map((email) => ({ type, email }))
     )
   )(
@@ -269,7 +272,7 @@ describe.skipIf(!url)("push task authority on explicit owned PostgreSQL 18", () 
   });
 
   it.each(
-    EMAIL_EVENT_TYPES.flatMap((type) =>
+    legacyTypes.flatMap((type) =>
       [
         { state: "disabled", change: { disabled: true } },
         { state: "roleless", change: { securityRole: null } },

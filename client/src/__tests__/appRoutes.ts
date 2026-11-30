@@ -1,8 +1,9 @@
 import ts from "typescript";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import type { Component } from "vue";
-import type { RouteRecordRaw } from "vue-router";
+import type { RouteRecordRaw, RouteRecordRedirectOption } from "vue-router";
 
 const mainSource = readFileSync(join(process.cwd(), "src/main.ts"), "utf8");
 
@@ -50,7 +51,21 @@ export function appRoutes(components: Record<string, Component> = {}): RouteReco
           meta[item.name.getText(source)] = literal(item.initializer);
         }
       }
-      if (redirect) return { path, redirect: String(literal(redirect)), meta };
+      if (redirect) {
+        if (ts.isArrowFunction(redirect)) {
+          // Execute only this source-declared route expression, not app startup.
+          const expression = ts.transpileModule(`(${redirect.getText(source)})`, {
+            compilerOptions: { target: ts.ScriptTarget.ESNext },
+          }).outputText;
+          const redirectFunction = runInNewContext(
+            expression,
+            {},
+            { timeout: 1000 }
+          ) as RouteRecordRedirectOption;
+          return { path, redirect: redirectFunction, meta };
+        }
+        return { path, redirect: String(literal(redirect)), meta };
+      }
       if (!property(node, "component")) throw new Error(`Missing component for ${fullPath}`);
       const children = property(node, "children");
       return {

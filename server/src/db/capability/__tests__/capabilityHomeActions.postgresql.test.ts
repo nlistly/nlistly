@@ -83,6 +83,7 @@ describe.skipIf(!explicit)("Capability Home counts on owned PostgreSQL", () => {
       reviewResults: zero,
       finalAssessments: zero,
       offerApplicants: zero,
+      offerUpdates: zero,
     };
     const store = createHomeActionStore(
       counters,

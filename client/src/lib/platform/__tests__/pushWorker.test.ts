@@ -55,6 +55,7 @@ describe("public push worker", () => {
       "/",
       "/rar/4",
       "/final-assessments/8",
+      "/offers/42",
       "/interview-review/technical/23",
       "/interviews/12",
     ]) {

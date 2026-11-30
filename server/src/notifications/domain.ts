@@ -108,6 +108,7 @@ async function currentTaskItems(
     recipientId: scope.actorEmployeeId,
   });
   if (type === "screen_cvs" || type === "final_assessments") {
+    // RAR-grouped tasks are distinct from per-application offer updates.
     const rows = await tx
       .selectDistinct({ id: rars.id })
       .from(rarApplicants)
@@ -122,6 +123,18 @@ async function currentTaskItems(
         title: `${type === "screen_cvs" ? "CVs to screen" : "Final assessments"} - RAR #${row.id}`,
         path: type === "screen_cvs" ? `/rar/${row.id}` : `/final-assessments/${row.id}`,
       },
+    }));
+  }
+  if (type === "offer_updates") {
+    const rows = await tx
+      .select({ id: rarApplicants.id })
+      .from(rarApplicants)
+      .innerJoin(rars, eq(rarApplicants.rarId, rars.id))
+      .where(and(predicate, targetId === undefined ? undefined : eq(rarApplicants.id, targetId)))
+      .orderBy(asc(rarApplicants.id));
+    return rows.map((row) => ({
+      task: task(row.id),
+      item: { title: `Offer update - Application #${row.id}`, path: `/offers/${row.id}` },
     }));
   }
   const rows = await tx

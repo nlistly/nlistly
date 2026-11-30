@@ -22,7 +22,9 @@ vi.mock("../../db/index.js", () => {
 const url = process.env.POSTGRES_TEST_DATABASE_URL;
 const now = new Date("2026-11-12T00:00:00Z");
 const clock = () => now;
-const target: Record<EmailEventType, EmailTask> = {
+// Offer updates have separate real-engine coverage in offers.postgresql.test.ts.
+const legacyTypes = EVENT_TYPES.filter((type) => type !== "offer_updates");
+const target: Record<Exclude<EmailEventType, "offer_updates">, EmailTask> = {
   screen_cvs: { type: "screen_cvs", key: "10", recipientId: 1 },
   panel_assigned: { type: "panel_assigned", key: "20:30", recipientId: 3 },
   publish_notes: { type: "publish_notes", key: "21", recipientId: 3 },
@@ -300,10 +302,10 @@ describe.skipIf(!url)(
       queries.length = 0;
     });
 
-    it.each(EVENT_TYPES)(
+    it.each(legacyTypes)(
       "selects only named responsibility for %s, not broader scope or a sibling's work",
       async (type) => {
-        const expected: Record<EmailEventType, EmailTask[]> = {
+        const expected: Record<Exclude<EmailEventType, "offer_updates">, EmailTask[]> = {
           screen_cvs: [target.screen_cvs, { type: "screen_cvs", key: "12", recipientId: 4 }],
           panel_assigned: [
             target.panel_assigned,
@@ -346,7 +348,7 @@ describe.skipIf(!url)(
       ).toEqual([]);
       queries.length = 0;
       const returned: unknown[] = [];
-      for (const type of EVENT_TYPES) {
+      for (const type of legacyTypes) {
         returned.push(await service.readTasks(type));
         returned.push(await service.revalidate(target[type]));
       }

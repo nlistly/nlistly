@@ -226,7 +226,7 @@ describe("bounded serial notification burst draining", () => {
     30000
   );
 
-  it("derives and drains all five scheduled event types plus one digest for 1200 people inside the six-hour budget", async () => {
+  it("derives and drains all six scheduled event types plus one digest for 1200 people inside the six-hour budget", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-12T22:30:00Z"));
     const people = 1200,
@@ -234,10 +234,10 @@ describe("bounded serial notification burst draining", () => {
       budgetMs = 6 * 60 * 60 * 1000;
     const expectedRows = people * (EMAIL_EVENT_TYPES.length + 1);
     const idealDrainMs = (expectedRows / ratePerMinute) * 60000;
-    expect(EMAIL_EVENT_TYPES).toHaveLength(5);
-    expect(expectedRows).toBe(7200);
-    expect(idealDrainMs).toBe(4 * 60 * 60 * 1000);
-    expect(budgetMs - idealDrainMs).toBe(2 * 60 * 60 * 1000);
+    expect(EMAIL_EVENT_TYPES).toHaveLength(6);
+    expect(expectedRows).toBe(8400);
+    expect(idealDrainMs).toBe(16800000);
+    expect(budgetMs - idealDrainMs).toBe(4800000);
     const f = burst(people, EMAIL_EVENT_TYPES),
       startedAt = Date.now();
     let nextSlot = startedAt;

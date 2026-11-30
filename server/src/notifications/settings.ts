@@ -5,6 +5,7 @@ export const EVENT_TYPES: readonly EmailEventType[] = [
   "publish_notes",
   "review_results",
   "final_assessments",
+  "offer_updates",
 ];
 export function defaultEvent(type: EmailEventType): EmailEventSetting {
   return {

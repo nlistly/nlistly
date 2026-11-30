@@ -37,6 +37,7 @@ import {
 } from "../schema.js";
 import { db } from "../index.js";
 import { CapabilityError } from "../../features/capability/capabilityError.js";
+import { offerResponsibilityPredicate, offerUpdatesPredicate } from "./offerTasks.js";
 import {
   finalAssessmentsPredicate,
   notificationResponsibilityPredicate,
@@ -80,6 +81,7 @@ export type HomeActionCounters = {
   reviewResults: () => Promise<number>;
   finalAssessments: () => Promise<number>;
   offerApplicants: () => Promise<number>;
+  offerUpdates: (employeeId: number) => Promise<number>;
 };
 
 export type HomeActionStore = {
@@ -107,6 +109,7 @@ export const ACTION_IDS = {
   REVIEW_RESULTS: "review-results",
   FINAL_ASSESSMENTS: "final-assessments",
   OFFER_CANDIDATES: "offer-applicants",
+  OFFER_UPDATES: "offer-updates",
 } as const;
 export type HomeActionId = (typeof ACTION_IDS)[keyof typeof ACTION_IDS];
 
@@ -118,6 +121,7 @@ export const ACTION_MIN_ROLE: Record<HomeActionId, SecurityRole> = {
   [ACTION_IDS.REVIEW_RESULTS]: "manager",
   [ACTION_IDS.FINAL_ASSESSMENTS]: "manager",
   [ACTION_IDS.OFFER_CANDIDATES]: "recruiter",
+  [ACTION_IDS.OFFER_UPDATES]: "recruiter",
 };
 
 export function canRoleSeeAction(role: SecurityRole | null, id: string): boolean {
@@ -281,6 +285,21 @@ function createSqlCounters(
         );
       return row?.n ?? 0;
     },
+    async offerUpdates(employeeId) {
+      const [row] = await db
+        .select({ n: count() })
+        .from(rarApplicants)
+        .innerJoin(rars, eq(rarApplicants.rarId, rars.id))
+        .where(
+          and(
+            operationalApplicationPredicate(),
+            personalActorPredicate(employeeId, "recruiter"),
+            offerResponsibilityPredicate(employeeId),
+            offerUpdatesPredicate(employeeId)
+          )
+        );
+      return row?.n ?? 0;
+    },
     async offerApplicants() {
       const [row] = await db
         .select({ n: count() })
@@ -400,6 +419,15 @@ function createSqlItemReaders(): Record<
         and(
           offerApplicantsPredicate(),
           context === "mine" ? personalRecruiterPredicate(employeeId) : undefined
+        )!
+      ),
+
+    [ACTION_IDS.OFFER_UPDATES]: (employeeId) =>
+      candidateReader(
+        and(
+          personalActorPredicate(employeeId, "recruiter"),
+          offerResponsibilityPredicate(employeeId),
+          offerUpdatesPredicate(employeeId)
         )!
       ),
 
@@ -586,6 +614,7 @@ export function createHomeActionStore(
         reviewResults,
         finalAssessments,
         offerApplicants,
+        offerUpdates,
       ] = await Promise.all([
         canSee(role, "recruiter") ? sources.screenCvs() : Promise.resolve(0),
         canSee(role, "user") ? sources.upcoming(employeeId, now) : Promise.resolve(0),
@@ -594,6 +623,7 @@ export function createHomeActionStore(
         canSee(role, "manager") ? sources.reviewResults() : Promise.resolve(0),
         canSee(role, "manager") ? sources.finalAssessments() : Promise.resolve(0),
         canSee(role, "recruiter") ? sources.offerApplicants() : Promise.resolve(0),
+        canSee(role, "recruiter") ? sources.offerUpdates(employeeId) : Promise.resolve(0),
       ]);
 
       const actions: HomeAction[] = [];
@@ -652,9 +682,19 @@ export function createHomeActionStore(
       if (canSee(role, "recruiter")) {
         actions.push({
           id: ACTION_IDS.OFFER_CANDIDATES,
-          label: "Applicants at offer",
+          label: "Offers to manage",
           icon: "mdi-handshake-outline",
           count: offerApplicants,
+          minRole: "recruiter",
+        });
+      }
+
+      if (canSee(role, "recruiter")) {
+        actions.push({
+          id: ACTION_IDS.OFFER_UPDATES,
+          label: "Offer updates",
+          icon: "mdi-message-text-outline",
+          count: offerUpdates,
           minRole: "recruiter",
         });
       }

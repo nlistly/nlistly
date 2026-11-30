@@ -351,6 +351,7 @@ const labels: Record<EmailEventType, string> = {
   publish_notes: "Publish interview notes",
   review_results: "Review results",
   final_assessments: "Final assessments",
+  offer_updates: "Offer updates",
 };
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map(
   (title, i) => ({ title, value: i + 1 })

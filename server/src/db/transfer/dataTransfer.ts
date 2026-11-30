@@ -28,6 +28,8 @@ import {
   pushSubscriptions,
   pushDeliveries,
   applicantNotes,
+  offerEvents,
+  offerReads,
   auditEvents,
   capabilityMobilityCoordinators,
   capabilityScaleVersions,
@@ -371,6 +373,16 @@ const exportReaders: ExportReader[] = [
     filename: "applicant_notes.csv",
     columns: Object.keys(getTableColumns(applicantNotes)),
     read: (connection) => connection.select().from(applicantNotes),
+  },
+  {
+    filename: "offer_events.csv",
+    columns: Object.keys(getTableColumns(offerEvents)),
+    read: (connection) => connection.select().from(offerEvents),
+  },
+  {
+    filename: "offer_reads.csv",
+    columns: Object.keys(getTableColumns(offerReads)),
+    read: (connection) => connection.select().from(offerReads),
   },
   {
     filename: "interview_types.csv",

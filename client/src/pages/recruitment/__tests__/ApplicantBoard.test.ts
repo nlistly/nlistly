@@ -540,6 +540,18 @@ describe("ApplicantBoard workflow history", () => {
 });
 
 describe("ApplicantBoard C1c deep link", () => {
+  it("opens offer management from an offer applicant's drawer", async () => {
+    const { wrapper } = await mountBoard({
+      rarId: "3",
+      applicantId: "42",
+      applicants: [makeApplicant({ workflowStateId: 14, workflowStateName: "Offer" })],
+    });
+    const action = wrapper.findAll("button, a").find((button) => button.text() === "Manage offer");
+    expect(action).toBeDefined();
+    expect(action!.attributes("to") ?? action!.attributes("href")).toBe(
+      "/hiring-decisions/3?applicantId=42"
+    );
+  });
   it("mounting /rar/<rarId>?applicantId auto-opens that applicant's drawer", async () => {
     const { wrapper, router } = await mountBoard({
       rarId: "3",
@@ -1186,20 +1198,22 @@ describe("ApplicantBoard final-assessment entry", () => {
       .find((button) => button.text().includes("Manage Assessment"))!
       .trigger("click");
     await flushPromises();
-    expect(router.currentRoute.value.path).toBe("/final-assessments/3");
+    expect(router.currentRoute.value.path).toBe("/hiring-decisions/3");
   });
 
   it.each(["Offer", "Hired"])(
-    "keeps the same entry for the %s stage, which that board also serves",
+    "uses one contextual entry for the %s stage rather than duplicate assessment and offer controls",
     async (stageName) => {
-      const { wrapper, router } = await mountStage(stageName);
-      expect(wrapper.text()).toContain("Manage Assessment");
-      await wrapper
-        .findAll("button")
-        .find((button) => button.text().includes("Manage Assessment"))!
-        .trigger("click");
-      await flushPromises();
-      expect(router.currentRoute.value.path).toBe("/final-assessments/3");
+      const { wrapper } = await mountStage(stageName);
+      expect(wrapper.text()).not.toContain("Manage Assessment");
+      const action = wrapper
+        .findAll("button, a")
+        .find(
+          (button) => button.text() === (stageName === "Offer" ? "Manage offer" : "Offer history")
+        );
+      expect(action!.attributes("to") ?? action!.attributes("href")).toBe(
+        "/hiring-decisions/3?applicantId=42"
+      );
     }
   );
 
@@ -1212,8 +1226,12 @@ describe("ApplicantBoard final-assessment entry", () => {
   );
 
   it("hides it from a role that cannot open the board", async () => {
-    const { wrapper } = await mountStage("Final assessment", "recruiter");
+    const { wrapper } = await mountStage("Final assessment", "user");
     expect(wrapper.text()).not.toContain("Manage Assessment");
+  });
+  it("lets recruiters open the shared published comparison", async () => {
+    const { wrapper } = await mountStage("Final assessment", "recruiter");
+    expect(wrapper.text()).toContain("Manage Assessment");
   });
 });
 

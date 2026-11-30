@@ -33,7 +33,8 @@ import Interviews from "./pages/recruitment/Interviews.vue";
 import InterviewDetails from "./pages/recruitment/InterviewDetails.vue";
 import InterviewJobSummary from "./pages/recruitment/InterviewJobSummary.vue";
 import InterviewReview from "./pages/recruitment/InterviewReview.vue";
-import FinalAssessments from "./pages/recruitment/FinalAssessments.vue";
+import HiringDecisions from "./pages/recruitment/HiringDecisions.vue";
+import HiringRedirect from "./pages/recruitment/HiringRedirect.vue";
 import User from "./pages/platform/User.vue";
 import Reports from "./pages/recruitment/Reports.vue";
 import Org from "./pages/organisation/Org.vue";
@@ -96,6 +97,11 @@ const router = createRouter({
       meta: { requiresAuth: true, requiresPermission: "manage:applicants" },
     },
     {
+      path: "/offers/:applicantId",
+      component: HiringRedirect,
+      meta: { requiresAuth: true, requiresPermission: "manage:applicants" },
+    },
+    {
       path: "/interviews",
       component: Interviews,
       meta: { requiresAuth: true },
@@ -117,8 +123,17 @@ const router = createRouter({
     },
     {
       path: "/final-assessments/:rarId",
-      component: FinalAssessments,
-      meta: { requiresAuth: true, requiresPermission: "manage:review-decisions" },
+      redirect: (to) => ({
+        path: `/hiring-decisions/${to.params.rarId}`,
+        query: to.query,
+        hash: to.hash,
+      }),
+      meta: { requiresAuth: true, requiresPermission: "manage:applicants" },
+    },
+    {
+      path: "/hiring-decisions/:rarId",
+      component: HiringDecisions,
+      meta: { requiresAuth: true, requiresPermission: "manage:applicants" },
     },
     {
       path: "/employees",

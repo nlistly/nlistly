@@ -54,7 +54,7 @@ function scheduleItem(over: Partial<HomeActionScheduleItem> = {}): HomeActionSch
 }
 
 describe("ActionItemsTable - schedule (per-applicant) branch", () => {
-  it.each(["schedule-interviews", "offer-applicants"])(
+  it.each(["schedule-interviews", "offer-applicants", "offer-updates"])(
     "renders %s with the same table structure as the other recruitment details",
     (id) => {
       const wrapper = mount(ActionItemsTable, {
@@ -79,7 +79,11 @@ describe("ActionItemsTable - schedule (per-applicant) branch", () => {
       expect(wrapper.get("tbody").text()).toContain("REQ-1");
       expect(wrapper.get("tbody").text()).toContain("Engineer");
       expect(wrapper.get("tbody").text()).toContain("Technical interview");
-      expect(wrapper.get("a").attributes("href")).toBe("/rar/9?applicantId=42");
+      expect(wrapper.get("a").attributes("href")).toBe(
+        id === "schedule-interviews"
+          ? "/rar/9?applicantId=42"
+          : `/hiring-decisions/9?applicantId=42#${id}`
+      );
       wrapper.unmount();
     }
   );
@@ -350,7 +354,7 @@ describe("ActionItemsTable - offer-applicants branch", () => {
     minRole: "recruiter",
   };
 
-  it("links each applicant row to their RAR's applicant board", () => {
+  it("links each applicant row to offer management", () => {
     const wrapper = mount(ActionItemsTable, {
       props: {
         action: offersAction,
@@ -380,10 +384,10 @@ describe("ActionItemsTable - offer-applicants branch", () => {
     expect(wrapper.text()).toContain("2 applicants at offer");
     const links = wrapper.findAll("a");
     expect(links.map((a) => a.attributes("href"))).toEqual([
-      "/rar/9?applicantId=42",
-      "/rar/10?applicantId=43",
+      "/hiring-decisions/9?applicantId=42#offer-applicants",
+      "/hiring-decisions/10?applicantId=43#offer-applicants",
     ]);
-    expect(links[0]?.text()).toContain("Applicant board");
+    expect(links[0]?.text()).toContain("Manage offer");
   });
 
   it("distinguishes offer applicants sharing the same RAR", () => {
@@ -414,7 +418,10 @@ describe("ActionItemsTable - offer-applicants branch", () => {
     });
 
     const hrefs = wrapper.findAll("a").map((a) => a.attributes("href"));
-    expect(hrefs).toEqual(["/rar/9?applicantId=42", "/rar/9?applicantId=43"]);
+    expect(hrefs).toEqual([
+      "/hiring-decisions/9?applicantId=42#offer-applicants",
+      "/hiring-decisions/9?applicantId=43#offer-applicants",
+    ]);
   });
 });
 
@@ -491,7 +498,7 @@ describe("ActionItemsTable - final-assessments branch", () => {
     });
 
     const link = wrapper.findAll("a")[0];
-    expect(link?.attributes("href")).toBe("/final-assessments/9");
+    expect(link?.attributes("href")).toBe("/hiring-decisions/9#final-assessments");
     expect(link?.text()).toContain("Review");
   });
 });

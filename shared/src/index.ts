@@ -837,6 +837,9 @@ export type RoundScoreBreakdown = {
 
 export type ApplicantWithScores = Applicant &
   ApplicantRoundScores & {
+    offerStatus?: "pending" | "negotiating";
+    unreadOfferUpdates?: boolean;
+    hasOfferHistory?: boolean;
     rounds: {
       technical: RoundScoreBreakdown | null;
       "soft-skills": RoundScoreBreakdown | null;
@@ -849,6 +852,7 @@ export type FinalAssessmentResponse = {
 
 /** Named transition targets are resolved at runtime, never by seed IDs. */
 export const FINAL_ASSESSMENT_STATE = "Final assessment";
+export * from "./recruitment/offers.js";
 export const OFFER_STATE = "Offer";
 export const HIRED_STATE = "Hired";
 export const NEW_STATE = "New";

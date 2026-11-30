@@ -17,10 +17,11 @@ const bodyLabels: Record<EmailEventType, string> = {
   publish_notes: "You have interview notes to complete.",
   review_results: "You have interview results to review.",
   final_assessments: "You have final assessments to complete.",
+  offer_updates: "You have an offer update to review.",
 };
 function safeTaskPath(path: string): boolean {
   return (
-    /^\/(?:interviews|rar|final-assessments)\/[1-9][0-9]{0,9}$/.test(path) ||
+    /^\/(?:interviews|rar|final-assessments|offers)\/[1-9][0-9]{0,9}$/.test(path) ||
     /^\/interview-review\/(?:technical|soft-skills)\/[1-9][0-9]{0,9}$/.test(path)
   );
 }

@@ -19,11 +19,13 @@ import {
 } from "../schema.js";
 import { rarScopePredicate } from "../organisation/organisation.js";
 import { operationalPanelIdentityPredicate } from "../scope/operationalScope.js";
+import { offerResponsibilityPredicate, offerUpdatesPredicate } from "./offerTasks.js";
 
 export const notificationMinimumRole: Record<EmailEventType, SecurityRole> = {
   screen_cvs: "recruiter",
   review_results: "manager",
   final_assessments: "manager",
+  offer_updates: "recruiter",
   panel_assigned: "user",
   publish_notes: "user",
 };
@@ -75,6 +77,8 @@ export function reviewResultsPredicate(): SQL {
  * subscribes an employee to another person's work. Apply before aggregation. */
 export function notificationResponsibilityPredicate(type: EmailEventType, employeeId: number): SQL {
   switch (type) {
+    case "offer_updates":
+      return offerResponsibilityPredicate(employeeId);
     case "screen_cvs":
       return sql`exists (select 1 from ${rarRecruiters} where ${and(eq(rarRecruiters.rarId, rars.id), eq(rarRecruiters.employeeId, employeeId))})`;
     case "review_results":
@@ -91,6 +95,8 @@ export function notificationOutstandingPredicate(
   now: Date
 ): SQL {
   switch (type) {
+    case "offer_updates":
+      return offerUpdatesPredicate(employeeId);
     case "screen_cvs":
       return screenCvsPredicate();
     case "final_assessments":
@@ -107,6 +113,8 @@ export function notificationOutstandingPredicate(
  * this never loads a company-wide employee payload or infers an owner. */
 export function notificationCandidatePredicate(type: EmailEventType): SQL {
   switch (type) {
+    case "offer_updates":
+      return sql`exists (select 1 from ${rars} where ${rars.hiringManagerEmployeeId} = ${employees.id}) or exists (select 1 from ${rarRecruiters} where ${rarRecruiters.employeeId} = ${employees.id})`;
     case "screen_cvs":
       return sql`exists (select 1 from ${rarRecruiters} where ${rarRecruiters.employeeId} = ${employees.id})`;
     case "review_results":
