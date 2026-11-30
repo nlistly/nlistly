@@ -2,10 +2,69 @@ import { describe, expect, it } from "vitest";
 import type { AssessmentAnswer } from "@nlistly/shared";
 import { criterionLabel } from "@nlistly/shared";
 import { assessmentProgress, capabilityDate } from "@/lib/capability/capabilityDisplay";
-import { assessmentError } from "@/lib/capability/capabilityForms";
+import { assessmentAnswerIssue, assessmentError } from "@/lib/capability/capabilityForms";
 import { framework } from "@/pages/capability/__tests__/helpers";
 
 describe("Capability presentation", () => {
+  it.each([
+    { change: { rank: null }, field: "rating" },
+    { change: { rank: 0 }, field: "rating" },
+    { change: { rank: 99 }, field: "rating" },
+    { change: { narrative: " \n " }, field: "narrative" },
+    { change: { narrative: "x".repeat(4001), rank: null }, field: "narrative" },
+    { change: { links: ["https://example.test", ""] }, field: "reference", referenceIndex: 1 },
+    {
+      change: { links: ["javascript:invalid"], rank: null },
+      field: "reference",
+      referenceIndex: 0,
+    },
+    { change: { links: [" https://example.test"] }, field: "reference", referenceIndex: 0 },
+    {
+      change: { links: ["https://example.test/has space"] },
+      field: "reference",
+      referenceIndex: 0,
+    },
+    {
+      change: { links: ["https://example.test/" + "x".repeat(2000)] },
+      field: "reference",
+      referenceIndex: 0,
+    },
+    {
+      change: { links: Array.from({ length: 11 }, () => "https://example.test") },
+      field: "reference",
+      referenceIndex: 10,
+    },
+  ])(
+    "targets the field rejected by existing completion validation: $field",
+    ({ change, field, referenceIndex }) => {
+      const answer: AssessmentAnswer = {
+        criterionId: 30,
+        rank: 1,
+        narrative: "Evidence",
+        links: [],
+        ...change,
+      };
+      expect(assessmentAnswerIssue(framework, answer, true)).toMatchObject({
+        field,
+        ...(referenceIndex === undefined ? {} : { referenceIndex }),
+      });
+      expect(assessmentError(framework, [answer], true)).not.toBe("");
+      expect(assessmentProgress(framework, [answer]).complete).toBe(0);
+    }
+  );
+  it("leaves valid boundary values complete and missing criteria unassessed", () => {
+    const answer = {
+      criterionId: 30,
+      rank: 1,
+      narrative: "x".repeat(4000),
+      links: Array.from({ length: 10 }, () => "https://example.test"),
+    };
+    expect(assessmentAnswerIssue(framework, answer, true)).toBeNull();
+    expect(assessmentAnswerIssue(framework, undefined, true)?.field).toBe("rating");
+    expect(assessmentProgress(framework, [answer]).complete).toBe(1);
+    expect(assessmentAnswerIssue(framework, { ...answer, rank: null, narrative: "" })).toBeNull();
+  });
+
   it("formats criterion names with one colon prefix without rewriting canonical names", () => {
     const criterion = Object.freeze({ code: "DELIVERY", name: "Delivery" });
     expect(criterionLabel(criterion)).toBe("DELIVERY: Delivery");

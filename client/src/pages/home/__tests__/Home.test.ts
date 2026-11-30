@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createRouter, createMemoryHistory, type Router } from "vue-router";
 import type { HomeActionItemsResponse, HomeActionsResponse } from "@nlistly/shared";
-import { capabilityHomeActions } from "@nlistly/shared";
+import { capabilityHomeActions, adminHomeActions } from "@nlistly/shared";
 import {
   adoptSession,
   clearSession,
@@ -196,6 +196,93 @@ describe("Home.vue home-action navigation", () => {
     await flushPromises();
     return { wrapper, router };
   }
+
+  it("shows one administrator submission action with separate count-only queues and review links", async () => {
+    const { wrapper } = await mountHome({
+      session: sessionUser("admin"),
+      path: "/#admin-submissions",
+      list: () => ({
+        role: "admin",
+        actions: [
+          { ...adminHomeActions.feedback, count: 2, minRole: "admin" },
+          { ...adminHomeActions.skillRequests, count: 3, minRole: "admin" },
+        ],
+      }),
+    });
+    const section = wrapper.get('section[aria-label="Administration"]');
+    const action = section.get("button");
+    expect(action.text()).toContain("Pending submissions");
+    expect(action.attributes("aria-label")).toContain(`${2 + 3} awaiting your action`);
+    const pane = wrapper.get('[data-test="home-action-detail"]');
+    expect(
+      pane.findAll("tbody tr").map((row) => row.findAll("td").map((cell) => cell.text()))
+    ).toEqual([
+      ["Submitted feedback", "2", "Open"],
+      ["Skills catalogue requests", "3", "Open"],
+    ]);
+    expect(pane.findAll("a").map((a) => a.attributes("href"))).toEqual([
+      "/admin/feedback",
+      "/admin/capability/skills",
+    ]);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/items"))).toBe(false);
+    expect(wrapper.find('section[aria-label="Recruitment"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it.each(["user", "recruiter", "manager"] as const)(
+    "hides administrative counts and bookmarks from %s even if an unexpected payload contains them",
+    async (role) => {
+      const { wrapper } = await mountHome({
+        session: sessionUser(role),
+        path: "/#admin-feedback",
+        list: () => ({
+          role,
+          actions: [{ ...adminHomeActions.feedback, count: 7, minRole: "admin" }],
+        }),
+      });
+      expect(wrapper.find('section[aria-label="Administration"]').exists()).toBe(false);
+      expect(wrapper.text()).not.toMatch(
+        /Pending submissions|Submitted feedback|Skills catalogue requests/
+      );
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).includes("admin-feedback/items"))
+      ).toBe(false);
+      wrapper.unmount();
+    }
+  );
+
+  it("keeps the administrator action selectable when empty without inventing work or reading private lists", async () => {
+    const { wrapper } = await mountHome({
+      session: sessionUser("admin"),
+      path: "/#admin-skill-requests",
+      list: () => ({ role: "admin", actions: [] }),
+    });
+    const button = wrapper.get('section[aria-label="Administration"] button');
+    expect(button.attributes("aria-label")).toContain("Nothing due");
+    expect(wrapper.get('[data-test="home-action-detail"]').text()).toContain(
+      "Nothing here right now. You're all caught up."
+    );
+    expect(wrapper.get('[data-test="home-action-detail"]').find("a").exists()).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/items"))).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("drops administrator discovery immediately when the current session is downgraded", async () => {
+    const { wrapper } = await mountHome({
+      session: sessionUser("admin"),
+      path: "/#admin-submissions",
+      list: () => ({
+        role: "admin",
+        actions: [{ ...adminHomeActions.feedback, count: 2, minRole: "admin" }],
+      }),
+    });
+    expect(wrapper.find('section[aria-label="Administration"]').exists()).toBe(true);
+    adoptSession(sessionUser("user"));
+    await flushPromises();
+    expect(wrapper.find('section[aria-label="Administration"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("Submitted feedback");
+    wrapper.unmount();
+  });
 
   it("selects one recruitment queue in a grouped split view and loads only its detail pane", async () => {
     const { wrapper } = await mountHome({

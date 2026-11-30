@@ -1,10 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";
 import Skills from "../Skills.vue";
+import MyDevelopment from "../MyDevelopment.vue";
 import { clearSession } from "@/composables/platform/useCurrentUser";
 import Capability from "@/pages/capability/Capability.vue";
 import { appRoutes } from "@/__tests__/appRoutes";
-import { mountPage, press, response, session, context } from "./helpers";
+import {
+  mountPage,
+  press,
+  response,
+  session,
+  context,
+  catalogue,
+  development,
+  copy,
+  writes,
+} from "./helpers";
 import {
   skillProfile,
   skillRequest,
@@ -19,6 +30,84 @@ afterEach(() => {
 });
 
 describe("self-reported skills and reporting-line profiles", () => {
+  it("develops an owned active interest through the existing action dialog without declaring a skill", async () => {
+    const ownProfile = skillProfile(1);
+    ownProfile.entries.push({
+      id: 103,
+      itemId: 11,
+      relationship: "interest",
+      addedAt: "2026-11-01",
+    });
+    const own = copy(development);
+    const { wrapper, router, fetchMock } = await mountPage(Capability, {
+      path: "/capability/skills",
+      routes: appRoutes({
+        "/capability": Capability,
+        "/capability/skills": Skills,
+        "/capability/development": MyDevelopment,
+      }),
+      fetch: (url, init) => {
+        if (url === "/api/capability/context") return response(context);
+        if (url === "/api/capability/catalogue") return response(catalogue);
+        if (url === "/api/capability/me") return response(own);
+        if (url === "/api/capability/skills/profiles/1") return response(ownProfile);
+        if (url === "/api/capability/actions" && init?.method === "POST") {
+          const action = {
+            ...JSON.parse(String(init.body)),
+            id: 70,
+            employeeId: 1,
+            proposedByEmployeeId: 1,
+            state: "planned",
+            completedAt: null,
+            version: 1,
+          };
+          own.actions.push(action);
+          return response(action, 201);
+        }
+        if (url === "/api/capability/actions/70" && init?.method === "PATCH") {
+          Object.assign(own.actions[0]!, JSON.parse(String(init.body)), { version: 2 });
+          return response(own.actions[0]);
+        }
+        return skillsRead(url, init);
+      },
+    });
+    expect(wrapper.findAll("button").filter((b) => b.text() === "Develop this")).toHaveLength(1);
+    expect(wrapper.get('[data-test="skills-list"]').text()).not.toContain("Develop this");
+    await press(wrapper, "Develop this");
+    expect(router.currentRoute.value.path).toBe("/capability/development");
+    expect(router.currentRoute.value.query.developInterest).toBeUndefined();
+    expect(wrapper.get('[role="dialog"]').text()).toContain("Add action");
+    expect(wrapper.get('[aria-label="Skill to develop"]').element).toHaveProperty("value", "1");
+    expect(writes(fetchMock)).toEqual([]);
+    await wrapper.get('[aria-label="Action title"]').setValue("Practise taking portraits");
+    wrapper
+      .findComponent({ name: "VDateInput" })
+      .vm.$emit("update:modelValue", new Date(2027, 0, 15));
+    await press(wrapper, "Save");
+    expect(writes(fetchMock)[0]).toEqual({
+      url: "/api/capability/actions",
+      method: "POST",
+      body: {
+        title: "Practise taking portraits",
+        description: "",
+        dueDate: "2027-01-15",
+        careerTargetId: null,
+        criterionId: null,
+        reviewId: null,
+        skillItemId: 11,
+      },
+    });
+    await press(wrapper, "Edit action");
+    await wrapper.get('[aria-label="Action state"]').setValue("2");
+    await press(wrapper, "Save");
+    expect(writes(fetchMock).map(({ url, method }) => [url, method])).toEqual([
+      ["/api/capability/actions", "POST"],
+      ["/api/capability/actions/70", "PATCH"],
+    ]);
+    expect(writes(fetchMock)[1]!.body.state).toBe("completed");
+    expect(own.activeAwards).toEqual([]);
+    expect(ownProfile.entries.find((entry) => entry.id === 103)?.relationship).toBe("interest");
+  });
   it("expands the selected person's chips directly below their results row without separate profile tables", async () => {
     const { wrapper, fetchMock } = await mountPage(Skills, {
       path: "/capability/team/skills",

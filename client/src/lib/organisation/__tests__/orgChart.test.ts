@@ -13,6 +13,69 @@ import {
 } from "../orgChart";
 
 describe("Org scale and geometry fixtures", () => {
+  it("wraps the reported title by its measured font width, not estimated character widths", () => {
+    const title = "Senior Software Team Leader";
+    const index = createOrgIndex([person(1, { firstName: "Hugo", lastName: "Santos", title })]);
+    const view = { focusId: null, collapsed: new Set<number>() };
+    const metrics = {
+      fontFamily: '"Roboto", sans-serif',
+      letterSpacing: 0,
+      measure: (text: string) => (text === title ? 180 : Array.from(text).length * 7),
+    };
+    expect(layoutOrg(index, view, metrics).nodes[0]!.lines.map((line) => line.text)).toContain(
+      title
+    );
+    const svg = exportOrgSvg(index, {
+      view,
+      selectedId: null,
+      scope: "expanded",
+      revision: 1,
+      generatedAt: "fixture",
+      textMetrics: metrics,
+    });
+    expect(svg).toContain(`>${title}</text>`);
+    expect(svg).toContain('font-family="&quot;Roboto&quot;, sans-serif"');
+    const wide = { ...metrics, measure: (text: string) => Array.from(text).length * 12 };
+    expect(layoutOrg(index, view, wide).nodes[0]!.lines.map((line) => line.text)).not.toContain(
+      title
+    );
+  });
+
+  it("uses compact cards and column spacing without department labels in the chart or SVG", () => {
+    const index = createOrgIndex([
+      person(1, {
+        teamId: 8,
+        teamName: "Platform",
+        title: "Manager",
+        orgUnitName: "Hidden department",
+      }),
+      person(2, {
+        teamId: 8,
+        teamName: "Platform",
+        title: "Engineer",
+        lineManagerId: 1,
+        orgUnitName: "Hidden department",
+      }),
+    ]);
+    const view = { focusId: null, collapsed: new Set<number>() };
+    const layout = layoutOrg(index, view);
+    expect(layout.nodes[0]!.width).toBeLessThanOrEqual(216);
+    expect(layout.nodes[0]!.height).toBeLessThanOrEqual(100);
+    expect(layout.nodes[1]!.x - layout.nodes[0]!.x).toBeLessThanOrEqual(280);
+    expect(layout.nodes.flatMap((n) => n.lines).map((l) => l.text)).not.toContain(
+      "Hidden department"
+    );
+    expect(
+      exportOrgSvg(index, {
+        view,
+        selectedId: null,
+        scope: "expanded",
+        revision: 1,
+        generatedAt: "fixture",
+      })
+    ).not.toContain("Hidden department");
+  });
+
   it.each([1200, 1600])(
     "lays out and exports all %i fictional employees without clipping or truncation",
     (count) => {
@@ -87,6 +150,41 @@ describe("Org scale and geometry fixtures", () => {
 });
 
 describe("Org portable vector export", () => {
+  it.each(["expanded", "full-branch"] as const)(
+    "exports only chart content with no summary or reserved header space for %s",
+    (scope) => {
+      const index = createOrgIndex([
+        person(1, { teamId: 5, teamName: "Delivery" }),
+        person(2, { teamId: 5, teamName: "Delivery", lineManagerId: 1 }),
+        person(3, { teamId: 5, teamName: "Delivery", lineManagerId: 2 }),
+      ]);
+      const view = { focusId: null, collapsed: new Set([2]) };
+      const layout = layoutOrg(
+        index,
+        scope === "expanded" ? view : { focusId: 2, collapsed: new Set() }
+      );
+      const doc = new DOMParser().parseFromString(
+        exportOrgSvg(index, {
+          view,
+          selectedId: 2,
+          scope,
+          revision: 9,
+          generatedAt: "fixture",
+        }),
+        "image/svg+xml"
+      );
+      const labels = [...doc.querySelectorAll("text")];
+      expect(labels.length).toBeGreaterThan(0);
+      expect(labels.every((label) => label.closest("[data-person-id], [data-team-key]"))).toBe(
+        true
+      );
+      expect(doc.querySelector('[transform^="translate"]')).toBeNull();
+      expect(Number(doc.documentElement.getAttribute("width"))).toBe(layout.width);
+      expect(Number(doc.documentElement.getAttribute("height"))).toBe(layout.height);
+      expect(doc.querySelector("desc")?.textContent).toContain("Revision 9");
+    }
+  );
+
   it("uses full-contrast text ink for small labels while keeping the selection accent decorative", () => {
     const index = createOrgIndex([
       person(1, { teamId: 5, teamName: "Delivery", title: "Manager" }),
@@ -161,7 +259,101 @@ describe("Org portable vector export", () => {
 });
 
 describe("Org compound layout", () => {
-  it("puts actual employee cards inside boxes keyed by both team and real manager, with only real person-to-person edges", () => {
+  it("gives same-team managers their own column before stacked reports inside the team box", () => {
+    const team = { teamId: 8, teamName: "Platform" };
+    const index = createOrgIndex([
+      person(1, team),
+      person(2, { ...team, lineManagerId: 1 }),
+      person(3, { ...team, lineManagerId: 1 }),
+      person(4, { ...team, lineManagerId: 2 }),
+      person(5, { lineManagerId: 1, teamId: 9, teamName: "Operations" }),
+    ]);
+    const layout = layoutOrg(index, { focusId: null, collapsed: new Set() });
+    const node = (id: number) => layout.nodes.find((n) => n.id === id)!;
+    expect(layout.groups.find((g) => g.teamId === 8)!.memberIds).toEqual([1, 2, 4, 3]);
+    for (const [manager, report] of [
+      [1, 2],
+      [1, 3],
+      [2, 4],
+    ]) {
+      expect(node(manager!).x + node(manager!).width).toBeLessThan(node(report!).x);
+      expect(layout.edges.find((e) => e.source === manager && e.target === report)!.path).toMatch(
+        new RegExp(`H ${node(report!).x}$`)
+      );
+    }
+    expect(node(2).x).toBe(node(3).x);
+    expect(node(2).y + node(2).height).toBeLessThan(node(3).y);
+    const group = layout.groups.find((g) => g.teamId === 8)!;
+    expect(node(5).x).toBeGreaterThan(group.x + group.width);
+    for (const id of group.memberIds) {
+      expect(node(id).x).toBeGreaterThan(group.x);
+      expect(node(id).x + node(id).width).toBeLessThan(group.x + group.width);
+      expect(node(id).y).toBeGreaterThanOrEqual(group.y + group.headerHeight);
+      expect(node(id).y + node(id).height).toBeLessThan(group.y + group.height);
+    }
+    const doc = new DOMParser().parseFromString(
+      exportOrgSvg(index, {
+        view: { focusId: null, collapsed: new Set() },
+        selectedId: 1,
+        scope: "expanded",
+        revision: 1,
+        generatedAt: "fixture",
+      }),
+      "image/svg+xml"
+    );
+    for (const person of layout.nodes) {
+      const rect = doc.querySelector(`[data-person-id="${person.id}"] rect`)!;
+      expect(Number(rect.getAttribute("x"))).toBe(person.x);
+      expect(Number(rect.getAttribute("y"))).toBe(person.y);
+    }
+  });
+
+  it("keeps same-team chains together across expansion, focused branches and SVG export", () => {
+    const team = { teamId: 8, teamName: "Platform" };
+    const index = createOrgIndex([
+      person(1, team),
+      person(2, { ...team, lineManagerId: 1 }),
+      person(3, { ...team, lineManagerId: 2 }),
+      person(4, { lineManagerId: 2, teamId: 9, teamName: "Operations" }),
+      person(5, { ...team, lineManagerId: 4 }),
+      person(6, { lineManagerId: 3 }),
+    ]);
+    for (const [focusId, collapsed, expected] of [
+      [null, new Set<number>(), [[1, 2, 3], [4], [5]]],
+      [null, new Set([2]), [[1, 2]]],
+      [2, new Set<number>(), [[2, 3], [4], [5]]],
+    ] as const) {
+      const view = { focusId, collapsed };
+      const layout = layoutOrg(index, view);
+      expect(layout.groups.map((g) => g.memberIds)).toEqual(expected);
+      for (const group of layout.groups)
+        for (const node of layout.nodes) {
+          const inside =
+            node.x >= group.x &&
+            node.x + node.width <= group.x + group.width &&
+            node.y >= group.y + group.headerHeight &&
+            node.y + node.height <= group.y + group.height;
+          expect(inside).toBe(group.memberIds.includes(node.id));
+        }
+      const doc = new DOMParser().parseFromString(
+        exportOrgSvg(index, {
+          view,
+          selectedId: focusId,
+          scope: "expanded",
+          revision: 1,
+          generatedAt: "fixture",
+        }),
+        "image/svg+xml"
+      );
+      expect(doc.querySelector("parsererror")).toBeNull();
+      expect(
+        [...doc.querySelectorAll("[data-team-key]")].map((g) => g.getAttribute("data-team-key"))
+      ).toEqual(layout.groups.map((g) => g.key));
+      expect(doc.querySelectorAll("[data-person-id]")).toHaveLength(layout.nodes.length);
+    }
+  });
+
+  it("includes same-team managers and reports in one box without merging unrelated reporting branches", () => {
     const index = createOrgIndex([
       person(1),
       person(2, { lineManagerId: 1, teamId: 7, teamName: "R&D" }),
@@ -174,8 +366,7 @@ describe("Org compound layout", () => {
     const layout = layoutOrg(index, { focusId: null, collapsed: new Set() });
     expect(layout.nodes).toHaveLength(7);
     expect(layout.groups.map((g) => [g.teamId, g.managerId, g.memberIds])).toEqual([
-      [7, 1, [2, 3]],
-      [7, 2, [4]],
+      [7, 1, [2, 4, 3]],
       [7, 6, [7]],
     ]);
     expect(layout.edges.map((e) => [e.source, e.target]).sort()).toEqual([
@@ -208,7 +399,7 @@ describe("Org compound layout", () => {
       const from = layout.nodes.find((n) => n.id === edge.source)!;
       const to = layout.nodes.find((n) => n.id === edge.target)!;
       expect(edge.path).toContain(`M ${from.x + from.width} ${from.y + from.height / 2}`);
-      expect(edge.path.endsWith(`H ${to.x}`)).toBe(true);
+      expect(edge.path.endsWith(`H ${from.x === to.x ? to.x + to.width : to.x}`)).toBe(true);
     }
     expect(
       layoutOrg(index, { focusId: 2, collapsed: new Set([2]) }).nodes.map((n) => n.id)

@@ -1,15 +1,29 @@
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBootstrapDiagnosticsApp } from "../bootstrapDiagnostics.js";
+
+const build = vi.hoisted(() => ({ directory: undefined as string | undefined }));
+vi.mock("node:url", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:url")>();
+  return {
+    ...original,
+    fileURLToPath: (...args: Parameters<typeof original.fileURLToPath>) => {
+      const path = original.fileURLToPath(...args);
+      return path.endsWith("/client/dist") && build.directory ? build.directory : path;
+    },
+  };
+});
+afterEach(() => {
+  build.directory = undefined;
+});
 
 describe("sessionless bootstrap diagnostics", () => {
   it("serves the trusted built SPA and assets, including from a dot-directory, without masking API failures", async () => {
-    const directory = await mkdtemp(
-      join(process.env.TMPDIR ?? "/home/phill/.hermes/cache/scratch", "bootstrap-static-")
-    );
-    const dist = join(directory, ".build", "client");
+    const directory = await mkdtemp(join(tmpdir(), "bootstrap-static-"));
+    const dist = join(directory, ".build", "client", "dist");
     await mkdir(join(dist, "assets"), { recursive: true });
     await writeFile(
       join(dist, "index.html"),
@@ -17,7 +31,8 @@ describe("sessionless bootstrap diagnostics", () => {
     );
     await writeFile(join(dist, "assets", "setup.js"), "/* built asset fixture */");
     try {
-      const app = createBootstrapDiagnosticsApp({ CLIENT_DIST_DIR: dist });
+      build.directory = dist;
+      const app = createBootstrapDiagnosticsApp({});
       for (const path of ["/", "/setup", "/login"]) {
         const response = await request(app).get(path);
         expect(response.status).toBe(200);
@@ -30,11 +45,10 @@ describe("sessionless bootstrap diagnostics", () => {
         expect(response.body.code).toBe("configuration_required");
         expect(response.text).not.toContain("built SPA fixture");
       }
-      const disabled = createBootstrapDiagnosticsApp({
-        CLIENT_DIST_DIR: dist,
-        SERVE_CLIENT: "false",
-      });
-      expect((await request(disabled).get("/setup")).status).toBe(404);
+      build.directory = join(directory, "missing", "client", "dist");
+      const withoutBuild = createBootstrapDiagnosticsApp({});
+      expect((await request(withoutBuild).get("/setup")).status).toBe(404);
+      expect((await request(withoutBuild).get("/api/live")).status).toBe(200);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

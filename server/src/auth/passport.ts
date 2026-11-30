@@ -19,20 +19,11 @@ function configureLdap(passport: InstanceType<typeof Passport>) {
   const group = escapeFilterValue(process.env.LDAP_AUTHORIZED_GROUP ?? "nlistly-users");
   const groupBase = process.env.LDAP_GROUP_BASE_DN ?? `ou=groups,${process.env.LDAP_BASE_DN ?? ""}`;
   const groupDn = `cn=${group},${groupBase}`;
-  const adminGroup = escapeFilterValue(
-    process.env.LDAP_ADMIN_GROUP ?? process.env.LDAP_AUTHORIZED_GROUP ?? "nlistly-users"
-  );
-  const adminGroupBase =
-    process.env.LDAP_GROUP_BASE_DN ?? `ou=groups,${process.env.LDAP_BASE_DN ?? ""}`;
-  const adminGroupDn = `cn=${adminGroup},${adminGroupBase}`;
   const configuredFilter = process.env.LDAP_SEARCH_FILTER ?? "(uid={{username}})";
-  // Either group permits directory sign-in, not an application security tier.
+  // Group membership permits directory sign-in, not an application security tier.
   const searchFilter = configuredFilter.includes("memberOf")
     ? configuredFilter
-    : `(&${configuredFilter}(|(memberOf=${groupDn})(memberOf=${adminGroupDn})))`;
-  const adminFilter = configuredFilter.includes("memberOf")
-    ? configuredFilter
-    : `(&${configuredFilter}(memberOf=${adminGroupDn}))`;
+    : `(&${configuredFilter}(memberOf=${groupDn}))`;
   const ldapServer = {
     url: process.env.LDAP_URL ?? "ldap://localhost:389",
     connectTimeout: 5_000,
@@ -63,7 +54,7 @@ function configureLdap(passport: InstanceType<typeof Passport>) {
     "ldapadmin",
     new LdapStrategy(
       {
-        server: { ...ldapServer, searchFilter: adminFilter },
+        server: ldapServer,
         usernameField: "username",
         passwordField: "password",
       },

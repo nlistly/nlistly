@@ -16,11 +16,42 @@ export function safeEvidenceLink(value: string): boolean {
     return false;
   }
 }
+type AssessmentIssue = {
+  field: "rating" | "narrative" | "reference";
+  referenceIndex?: number;
+  message: string;
+};
+function answerIssue(answer: AssessmentAnswer): AssessmentIssue | null {
+  if (answer.narrative.length > 4000)
+    return { field: "narrative", message: "Narrative must be at most 4000 characters." };
+  const invalidLink = answer.links.findIndex((link) => !safeEvidenceLink(link));
+  if (answer.links.length > 10 || invalidLink !== -1)
+    return {
+      field: "reference",
+      referenceIndex: invalidLink === -1 ? 10 : invalidLink,
+      message: "Use at most 10 reference links, each at most 2000 characters.",
+    };
+  return null;
+}
 export function answerError(answer: AssessmentAnswer): string {
-  if (answer.narrative.length > 4000) return "Narrative must be at most 4000 characters.";
-  if (answer.links.length > 10 || answer.links.some((link) => !safeEvidenceLink(link)))
-    return "Use at most 10 reference links, each at most 2000 characters.";
-  return "";
+  return answerIssue(answer)?.message ?? "";
+}
+export function assessmentAnswerIssue(
+  framework: FrameworkSnapshot,
+  answer: AssessmentAnswer | undefined,
+  submitting = false
+): AssessmentIssue | null {
+  if (!answer) return { field: "rating", message: "Every criterion needs an answer." };
+  const issue = answerIssue(answer);
+  if (issue) return issue;
+  if (answer.rank !== null && !framework.levels.some((level) => level.rank === answer.rank))
+    return { field: "rating", message: "Choose a configured level or Not assessed." };
+  if (submitting && (answer.rank === null || !answer.narrative.trim()))
+    return {
+      field: answer.rank === null ? "rating" : "narrative",
+      message: "choose a level and provide narrative before submitting.",
+    };
+  return null;
 }
 export function assessmentError(
   framework: FrameworkSnapshot,
@@ -29,13 +60,11 @@ export function assessmentError(
 ): string {
   for (const criterion of framework.criteria) {
     const answer = answers.find((a) => a.criterionId === criterion.criterionId);
-    if (!answer) return "Every criterion needs an answer.";
-    const error = answerError(answer);
-    if (error) return `${criterionLabel(criterion)}: ${error}`;
-    if (answer.rank !== null && !framework.levels.some((level) => level.rank === answer.rank))
-      return "Choose a configured level or Not assessed.";
-    if (submitting && (answer.rank === null || !answer.narrative.trim()))
-      return `${criterionLabel(criterion)}: choose a level and provide narrative before submitting.`;
+    const issue = assessmentAnswerIssue(framework, answer, submitting);
+    if (issue) {
+      if (!answer || (issue.field === "rating" && answer.rank !== null)) return issue.message;
+      return `${criterionLabel(criterion)}: ${issue.message}`;
+    }
   }
   return "";
 }

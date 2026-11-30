@@ -43,6 +43,18 @@ const stubs = {
   "v-col": slot,
   "v-alert": slot,
   "v-chip": slot,
+  "v-stepper": slot,
+  "v-stepper-header": slot,
+  "v-stepper-item": {
+    props: ["title", "value", "disabled", "editable", "complete"],
+    emits: ["click"],
+    template: '<button :disabled="disabled" @click="$emit(\'click\')">{{ title }}</button>',
+  },
+  "v-list": slot,
+  "v-list-item": {
+    props: ["title", "subtitle"],
+    template: '<div><strong>{{ title }}</strong><p>{{ subtitle }}</p><slot name="append" /></div>',
+  },
   "v-spacer": true,
   "v-divider": true,
   "v-btn": {
@@ -227,6 +239,7 @@ async function confirmMetadata(wrapper: VueWrapper) {
   await set(wrapper, "qualification-confirmed", true);
   await set(wrapper, "validity-confirmed", true);
   await set(wrapper, "mapping-confirmed", true);
+  await wrapper.get('[data-test="historical-review-step-4"]').trigger("click");
 }
 
 const historicalImportPath = "/data-transfer/historical-import";
@@ -345,6 +358,8 @@ async function mountRoutedPage() {
         (document.querySelector(`[data-test="${name}"] input`) as HTMLInputElement).click();
         await flushPromises();
       }
+      (document.querySelector('[data-test="historical-review-step-4"]') as HTMLElement).click();
+      await flushPromises();
     },
     async click(label: string) {
       const item = Array.from(document.querySelectorAll("button")).find(
@@ -362,6 +377,16 @@ async function mountRoutedPage() {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    media,
+    matches: true,
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => true,
+  }));
   adoptSession({
     username: "lead",
     displayName: null,
@@ -380,6 +405,242 @@ afterEach(() => {
 });
 
 describe("historical assessments", () => {
+  it("remembers each file's wizard position and retains fields across file switches and closing", async () => {
+    const fetch = api();
+    vi.stubGlobal("fetch", fetch);
+    const wrapper = await mountPage();
+    await flushPromises();
+    await choose(wrapper, [inspection.filename, "second.xlsx"]);
+    const files = control(wrapper, '[data-test="selected-file"]').props("items") as Array<{
+      value: number;
+    }>;
+    const title = () => wrapper.get('[data-test="historical-review-step-title"]').text();
+    await wrapper.get('[data-test="historical-review-next"]').trigger("click");
+    await set(wrapper, "assessment-date", "2020-04-03");
+    await set(wrapper, "selected-file", files[1]!.value);
+    expect(title()).toBe("Source");
+    await wrapper.get('[data-test="historical-review-next"]').trigger("click");
+    await set(wrapper, "qualification-confirmed", true);
+    await set(wrapper, "validity-confirmed", true);
+    await wrapper.get('[data-test="historical-review-next"]').trigger("click");
+    expect(title()).toBe("Scores");
+    await set(wrapper, "selected-file", files[0]!.value);
+    expect(title()).toBe("People");
+    expect(control(wrapper, '[data-test="assessment-date"]').props("modelValue")).toBe(
+      "2020-04-03"
+    );
+    await button(wrapper, "Close review").trigger("click");
+    await button(wrapper, "Review selected files").trigger("click");
+    expect(title()).toBe("People");
+    await set(wrapper, "selected-file", files[1]!.value);
+    expect(title()).toBe("Scores");
+    expect(
+      fetch.mock.calls.filter(([url]) => /\/(profiles|preview|import)$/.test(url))
+    ).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("shows batch-wide readiness and prevents checking until every selected file is valid", async () => {
+    const fetch = api();
+    vi.stubGlobal("fetch", fetch);
+    const wrapper = await mountPage();
+    await flushPromises();
+    await choose(wrapper, [inspection.filename, "second.xlsx"]);
+    await wrapper.get('[data-test="historical-review-next"]').trigger("click");
+    await set(wrapper, "qualification-confirmed", true);
+    await set(wrapper, "validity-confirmed", true);
+    await wrapper.get('[data-test="historical-review-next"]').trigger("click");
+    await set(wrapper, "mapping-confirmed", true);
+    await wrapper.get('[data-test="historical-review-next"]').trigger("click");
+    expect(wrapper.get('[data-test="historical-review-batch"]').text()).toContain(
+      "Needs People, Scores"
+    );
+    expect(button(wrapper, "Check import").attributes()).toHaveProperty("disabled");
+    await wrapper.get('[aria-label="Review second.xlsx"]').trigger("click");
+    expect(wrapper.get('[data-test="historical-review-step-title"]').text()).toBe("People");
+    await set(wrapper, "qualification-confirmed", true);
+    await set(wrapper, "validity-confirmed", true);
+    await wrapper.get('[data-test="historical-review-next"]').trigger("click");
+    await set(wrapper, "mapping-confirmed", true);
+    await wrapper.get('[data-test="historical-review-next"]').trigger("click");
+    expect(button(wrapper, "Check import").attributes()).not.toHaveProperty("disabled");
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/preview"))).toHaveLength(0);
+    await button(wrapper, "Check import").trigger("click");
+    await flushPromises();
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/preview"))).toHaveLength(1);
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/import"))).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("guides Source, People and Scores into batch review without implicit writes or checks", async () => {
+    const fetch = api();
+    vi.stubGlobal("fetch", fetch);
+    const wrapper = await mountPage();
+    await flushPromises();
+    await choose(wrapper);
+    const title = () => wrapper.get('[data-test="historical-review-step-title"]').text();
+    const next = () => wrapper.get('[data-test="historical-review-next"]');
+    expect(title()).toBe("Source");
+    expect(wrapper.get('[data-test="historical-review-people"]').attributes("style")).toContain(
+      "display: none"
+    );
+    await next().trigger("click");
+    expect(title()).toBe("People");
+    expect(next().attributes()).toHaveProperty("disabled");
+    await set(wrapper, "qualification-confirmed", true);
+    await set(wrapper, "validity-confirmed", true);
+    await next().trigger("click");
+    expect(title()).toBe("Scores");
+    await set(wrapper, "level-Practising", null);
+    await set(wrapper, "mapping-confirmed", true);
+    expect(next().attributes()).toHaveProperty("disabled");
+    await set(wrapper, "level-Practising", 2);
+    await set(wrapper, "level-0", "unassessed");
+    await set(wrapper, "mapping-confirmed", true);
+    await next().trigger("click");
+    expect(title()).toBe("Batch review");
+    expect(
+      fetch.mock.calls.filter(([url]) => /\/(profiles|preview|import)$/.test(url))
+    ).toHaveLength(0);
+    await wrapper.get('[data-test="historical-review-back"]').trigger("click");
+    expect(title()).toBe("Scores");
+    expect(control(wrapper, '[data-test="level-0"]').props("modelValue")).toBe("unassessed");
+    await next().trigger("click");
+    await button(wrapper, "Check import").trigger("click");
+    await flushPromises();
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/preview"))).toHaveLength(1);
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/import"))).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("renders the historical file review in its extracted dialog and preserves the batch when reopened", async () => {
+    const fetch = api();
+    vi.stubGlobal("fetch", fetch);
+    const wrapper = await mountPage();
+    await flushPromises();
+    await choose(wrapper);
+    const dialog = wrapper.findComponent({ name: "HistoricalAssessmentReviewDialog" });
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.text()).toContain("Review historical assessments");
+    await set(wrapper, "assessment-date", "2020-04-03");
+    await button(wrapper, "Close review").trigger("click");
+    expect(wrapper.find('[data-test="source-rows"]').exists()).toBe(false);
+    await button(wrapper, "Review selected files").trigger("click");
+    expect(control(wrapper, '[data-test="assessment-date"]').props("modelValue")).toBe(
+      "2020-04-03"
+    );
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/inspect"))).toHaveLength(1);
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/import"))).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("previews and confirms recording an existing profile qualification as a formal award", async () => {
+    const checked = structuredClone(preview);
+    checked.files[0]!.status = "duplicate";
+    checked.employees[0] = {
+      ...checked.employees[0]!,
+      imported: 0,
+      skipped: 1,
+      qualification: "reconciled",
+    };
+    const fetch = api((url) =>
+      url.endsWith("/preview")
+        ? Promise.resolve(response(checked))
+        : url.endsWith("/import")
+          ? Promise.resolve(response(checked.employees))
+          : undefined
+    );
+    vi.stubGlobal("fetch", fetch);
+    const wrapper = await mountPage();
+    await flushPromises();
+    await choose(wrapper);
+    await confirmMetadata(wrapper);
+    await button(wrapper, "Check import").trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="import-preview"]').text()).toContain(
+      "Record existing profile qualification as an award"
+    );
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/import"))).toHaveLength(0);
+    await button(wrapper, "Review and import").trigger("click");
+    control(wrapper, ConfirmDialog).vm.$emit("confirm");
+    await flushPromises();
+    expect(wrapper.get('[data-test="import-results"]').text()).toContain(
+      "Record existing profile qualification as an award"
+    );
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/import"))).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("offers compatible outside-target criteria and confirms an additive repair separately from checking", async () => {
+    const scoped = structuredClone(context);
+    scoped.criteria.push({
+      id: 42,
+      code: "PM3_3",
+      name: "Project objectives",
+      disciplineId: 2,
+      scaleVersionId: 30,
+    });
+    const inspected = structuredClone(inspection);
+    inspected.rows.push({
+      ...inspection.rows[0]!,
+      row: 7,
+      code: "PM3_3",
+      title: "Project objectives",
+      selfScore: "0",
+      assessorScore: "Practising",
+    });
+    const checked = structuredClone(preview);
+    checked.files[0]!.status = "supplement";
+    checked.files[0]!.criteria = 2;
+    checked.employees[0] = {
+      ...checked.employees[0]!,
+      imported: 0,
+      supplemented: 1,
+      qualification: "unchanged",
+    };
+    const fetch = api((url) =>
+      url.endsWith("/context")
+        ? Promise.resolve(response(scoped))
+        : url.endsWith("/inspect")
+          ? Promise.resolve(response(inspected))
+          : url.endsWith("/preview")
+            ? Promise.resolve(response(checked))
+            : url.endsWith("/import")
+              ? Promise.resolve(response(checked.employees))
+              : undefined
+    );
+    vi.stubGlobal("fetch", fetch);
+    const wrapper = await mountPage();
+    await flushPromises();
+    await choose(wrapper);
+    expect(control(wrapper, '[data-test="criterion-PM3_3"]').props("modelValue")).toBe(42);
+    expect(control(wrapper, '[data-test="criterion-PM3_3"]').props("items")).toContainEqual({
+      value: 42,
+      title: "PM3_3: Project objectives · Outside qualification targets",
+    });
+    await set(wrapper, "level-0", "unassessed");
+    await confirmMetadata(wrapper);
+    expect(button(wrapper, "Check import").attributes("disabled")).toBeUndefined();
+    await button(wrapper, "Check import").trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="import-preview"]').text()).toContain("Add omitted evidence");
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/import"))).toHaveLength(0);
+    await button(wrapper, "Review and import").trigger("click");
+    control(wrapper, ConfirmDialog).vm.$emit("confirm");
+    await flushPromises();
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/import"))).toHaveLength(1);
+    expect(wrapper.get('[data-test="import-results"]').text()).toContain(
+      "Added omitted evidence to 1 existing assessment"
+    );
+    const payload = JSON.parse(
+      String(fetch.mock.calls.find(([url]) => url.endsWith("/import"))?.[1]?.body)
+    );
+    expect(payload.files[0].mapping.criteria.PM3_3).toBe(42);
+    expect(payload.files[0].mapping.excludedCodes).not.toContain("PM3_3");
+    expect(payload.files[0].mapping.levels["0"]).toBe("unassessed");
+    wrapper.unmount();
+  });
+
   it("offers an explicit Not assessed source-score mapping and submits it distinctly from an unmapped score", async () => {
     const fetch = api();
     vi.stubGlobal("fetch", fetch);
@@ -644,8 +905,10 @@ describe("historical assessments", () => {
       expect(wrapper.findComponent('[data-test="mapping-profile"]').exists()).toBe(true);
       expect(wrapper.findComponent('[data-test="qualification-confirmed"]').exists()).toBe(false);
       expect(wrapper.findComponent('[data-test="mapping-confirmed"]').exists()).toBe(false);
-      expect(button(wrapper, "Check import").attributes("disabled")).toBeDefined();
-      await button(wrapper, "Check import").trigger("click");
+      expect(
+        wrapper.get('[data-test="historical-review-step-4"]').attributes("disabled")
+      ).toBeDefined();
+      await wrapper.get('[data-test="historical-review-step-4"]').trigger("click");
       control(wrapper, ConfirmDialog).vm.$emit("confirm");
       if (configuration === "saved profile") await set(wrapper, "mapping-profile", 55);
       else await set(wrapper, "column-code", "D");
@@ -664,7 +927,9 @@ describe("historical assessments", () => {
       expect(wrapper.get('[data-test="source-rows"]').text()).toContain("Written evidence");
       expect(control(wrapper, '[data-test="column-code"]').props("modelValue")).toBe("D");
       expect(control(wrapper, '[data-test="mapping-confirmed"]').props("modelValue")).toBe(false);
-      expect(button(wrapper, "Check import").attributes("disabled")).toBeDefined();
+      expect(
+        wrapper.get('[data-test="historical-review-step-4"]').attributes("disabled")
+      ).toBeDefined();
       await confirmMetadata(wrapper);
       expect(button(wrapper, "Check import").attributes("disabled")).toBeUndefined();
       await button(wrapper, "Check import").trigger("click");
@@ -765,7 +1030,9 @@ describe("historical assessments", () => {
       expect(control(wrapper, '[data-test="criterion-OMIT"]').props("modelValue")).toBeNull();
       expect(control(wrapper, '[data-test="level-Ignored"]').props("modelValue")).toBeNull();
       expect(control(wrapper, '[data-test="mapping-confirmed"]').props("modelValue")).toBe(false);
-      expect(button(wrapper, "Check import").attributes("disabled")).toBeDefined();
+      expect(
+        wrapper.get('[data-test="historical-review-step-4"]').attributes("disabled")
+      ).toBeDefined();
       await confirmMetadata(wrapper);
       expect(button(wrapper, "Check import").attributes("disabled")).toBeUndefined();
       await button(wrapper, "Check import").trigger("click");
@@ -1617,6 +1884,7 @@ describe("historical assessments", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="import-preview"]').exists()).toBe(false);
     expect(control(wrapper, '[data-test="historical-files"]').props("modelValue")).toHaveLength(1);
+    await wrapper.get('[data-test="historical-review-step-4"]').trigger("click");
     await button(wrapper, "Check import").trigger("click");
     await flushPromises();
     expect(wrapper.get('[data-test="import-preview"]').text()).toContain("Duplicate - skip");
@@ -1761,7 +2029,9 @@ describe("historical assessments", () => {
     const wrapper = await mountPage();
     await flushPromises();
     await choose(wrapper);
-    expect(button(wrapper, "Check import").attributes("disabled")).toBeDefined();
+    expect(
+      wrapper.get('[data-test="historical-review-step-4"]').attributes("disabled")
+    ).toBeDefined();
     await confirmMetadata(wrapper);
     expect(button(wrapper, "Check import").attributes("disabled")).toBeUndefined();
     await button(wrapper, "Check import").trigger("click");
@@ -1810,7 +2080,9 @@ describe("historical assessments", () => {
     await set(wrapper, "criterion-DES", null);
     await set(wrapper, "column-evidence", "J");
     await confirmMetadata(wrapper);
-    expect(button(wrapper, "Check import").attributes("disabled")).toBeDefined();
+    expect(
+      wrapper.get('[data-test="historical-review-step-4"]').attributes("disabled")
+    ).toBeDefined();
     await button(wrapper, "Re-inspect source columns").trigger("click");
     await flushPromises();
     const checks = fetch.mock.calls.filter(([url]) => url.endsWith("/inspect"));

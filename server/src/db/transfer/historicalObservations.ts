@@ -21,6 +21,7 @@ export async function readHistoricalObservations(
       assessmentDate: historicalCompetencyAssessments.assessmentDate,
       selfAnswers: historicalCompetencyAssessments.selfAnswers,
       assessorAnswers: historicalCompetencyAssessments.assessorAnswers,
+      sourceRows: historicalCompetencyAssessments.sourceRows,
       snapshot: competencyFrameworkVersions.snapshot,
       revokedAt: employeeCompetencyAwards.revokedAt,
     })
@@ -50,7 +51,20 @@ export async function readHistoricalObservations(
       phase,
       confirmed: true,
       revoked,
-      snapshot: row.snapshot,
+      snapshot: {
+        ...row.snapshot,
+        criteria: [
+          ...row.snapshot.criteria,
+          ...row.sourceRows.flatMap((source) =>
+            source.mappedCriterion &&
+            !row.snapshot.criteria.some(
+              (criterion) => criterion.criterionId === source.mappedCriterion!.criterionId
+            )
+              ? [source.mappedCriterion]
+              : []
+          ),
+        ],
+      },
       answers: (phase === "self" ? row.selfAnswers : row.assessorAnswers).map((answer) => ({
         criterionId: answer.criterionId,
         rank: answer.rank,

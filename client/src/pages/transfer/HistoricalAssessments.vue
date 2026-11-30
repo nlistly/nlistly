@@ -16,6 +16,9 @@
         <strong>{{ result.name }}</strong>
         · {{ result.status === "imported" ? `Imported ${result.imported}` : "Not imported" }} ·
         {{ result.skipped }} duplicates skipped · {{ qualificationAction(result.qualification) }}
+        <span v-if="result.supplemented">
+          · Added omitted evidence to {{ result.supplemented }} existing assessment(s)
+        </span>
         <p v-for="error in result.errors" :key="error" class="text-error">{{ error }}</p>
       </div>
       <p v-if="drafts.length" class="text-body-small">
@@ -146,456 +149,18 @@
     </v-data-table>
   </v-card>
 
-  <v-dialog
+  <historical-assessment-review-dialog
     v-if="importMode"
     v-model="reviewModel"
-    :persistent="writeLocked"
-    scrollable
-    max-width="1280"
-    aria-labelledby="historical-review-title">
-    <v-card>
-      <v-card-title id="historical-review-title" class="text-wrap">
-        Review historical assessments
-      </v-card-title>
-      <v-card-text>
-        <v-select
-          :disabled="writeLocked"
-          v-model="activeKey"
-          :items="drafts.map((file) => ({ title: file.filename, value: file.key }))"
-          label="Selected file"
-          variant="outlined"
-          density="compact"
-          data-test="selected-file" />
-        <notice-message
-          v-for="result in results.filter((result) => result.status === 'invalid')"
-          :key="result.employeeId"
-          type="error">
-          <strong>{{ result.name }} - not imported.</strong>
-          <p v-for="error in result.errors" :key="error">{{ error }}</p>
-        </notice-message>
-        <template v-if="active">
-          <v-btn
-            color="warning"
-            variant="text"
-            :disabled="writeLocked"
-            @click="removeFile(active.key)">
-            Remove file
-          </v-btn>
-          <v-btn
-            v-if="!active.inspection && !active.loading"
-            variant="tonal"
-            :disabled="writeLocked"
-            @click="reinspect(active)">
-            Retry inspection
-          </v-btn>
-          <p v-if="active.loading" role="status">Reading and inspecting workbook…</p>
-          <notice-message v-if="active.error" type="error">{{ active.error }}</notice-message>
-          <notice-message
-            v-for="warning in active.inspection?.warnings ?? []"
-            :key="warning"
-            type="warning">
-            {{ warning }}
-          </notice-message>
-          <v-row density="compact" class="mt-3">
-            <v-col cols="12">
-              <v-select
-                :disabled="writeLocked"
-                :model-value="active.frameworkVersionId"
-                :items="frameworkOptions"
-                label="Pinned qualification / framework revision"
-                variant="outlined"
-                density="compact"
-                data-test="framework"
-                @update:model-value="changeFramework(active, $event)" />
-            </v-col>
-          </v-row>
-          <h3 class="text-title-medium mt-6 mb-3">Source columns</h3>
-          <v-row density="compact">
-            <v-col v-for="column in columnFields" :key="column.key" cols="12" sm="3">
-              <v-text-field
-                :disabled="writeLocked"
-                :model-value="active.mapping.columns[column.key]"
-                :label="column.label"
-                variant="outlined"
-                density="compact"
-                :data-test="`column-${column.key}`"
-                @update:model-value="changeColumn(active, column.key, $event)" />
-            </v-col>
-          </v-row>
-          <v-btn
-            variant="tonal"
-            size="small"
-            :loading="active.loading"
-            :disabled="writeLocked || !validColumns(active)"
-            @click="reinspect(active)">
-            Re-inspect source columns
-          </v-btn>
-          <p
-            v-if="active.inspectedColumns !== JSON.stringify(active.mapping.columns)"
-            class="text-body-small mt-2">
-            Columns changed. Re-inspect before confirming the mapping and checking the import.
-          </p>
-          <h3 class="text-title-medium mt-6 mb-3">Reusable discipline mapping</h3>
-          <p class="text-body-small mb-3">
-            Profiles save only columns, criterion mappings, score mappings and exclusions - never
-            employee identities, dates or narratives.
-          </p>
-          <notice-message v-if="profileError" type="error">{{ profileError }}</notice-message>
-          <notice-message v-if="profileNotice" type="info">{{ profileNotice }}</notice-message>
-          <v-row density="compact">
-            <v-col cols="12" sm="6">
-              <v-select
-                :model-value="active.profileId"
-                :disabled="writeLocked"
-                :items="profileChoices(active)"
-                label="Saved profile in selected discipline"
-                clearable
-                variant="outlined"
-                density="compact"
-                data-test="mapping-profile"
-                @update:model-value="applyProfile(active, $event)" />
-            </v-col>
-            <v-col cols="12" sm="6">
-              <v-text-field
-                :model-value="active.profileName"
-                @update:model-value="updateField(active, 'profileName', $event)"
-                :disabled="writeLocked"
-                label="Profile name (create new or update selected)"
-                maxlength="100"
-                variant="outlined"
-                density="compact"
-                data-test="profile-name" />
-            </v-col>
-          </v-row>
-          <v-btn
-            :disabled="!canSaveProfile"
-            :loading="profileSaving"
-            variant="tonal"
-            @click="saveProfile">
-            Save mapping profile
-          </v-btn>
-          <v-btn
-            v-if="profileNeedsRefresh"
-            :disabled="writeLocked"
-            variant="text"
-            class="ml-2"
-            @click="refreshProfiles">
-            Refresh profiles
-          </v-btn>
-          <template v-if="active.inspection">
-            <v-row density="compact" class="mt-3">
-              <v-col cols="12" sm="6">
-                <v-text-field
-                  :disabled="writeLocked"
-                  :model-value="active.employeeQuery"
-                  label="Employee namecode (exact, case-insensitive)"
-                  variant="outlined"
-                  density="compact"
-                  data-test="employee-query"
-                  @update:model-value="editEmployeeQuery(active, $event)" />
-                <v-btn
-                  size="small"
-                  variant="text"
-                  :loading="active.matchingEmployee"
-                  :disabled="writeLocked || !active.employeeQuery"
-                  @click="matchIdentity(active, 'employee')">
-                  Match employee
-                </v-btn>
-              </v-col>
-              <v-col cols="12" sm="6">
-                <v-select
-                  :disabled="writeLocked"
-                  :model-value="active.employeeId"
-                  @update:model-value="updateField(active, 'employeeId', $event)"
-                  :items="active.employeeChoices"
-                  item-title="name"
-                  item-value="id"
-                  label="Matched employee"
-                  variant="outlined"
-                  density="compact"
-                  data-test="employee-choice" />
-              </v-col>
-
-              <v-col cols="12" sm="4">
-                <v-text-field
-                  :disabled="writeLocked"
-                  :model-value="active.assessmentDate"
-                  @update:model-value="updateField(active, 'assessmentDate', $event)"
-                  type="date"
-                  label="Historical assessment date"
-                  variant="outlined"
-                  density="compact"
-                  data-test="assessment-date" />
-              </v-col>
-            </v-row>
-            <p class="text-body-small">
-              Cached highest achieved qualification (suggestion only):
-              {{ active.inspection.suggestedQualification ?? "Not available" }}. Expected target
-              levels are not proof of an awarded qualification.
-            </p>
-            <v-checkbox
-              :disabled="writeLocked"
-              :model-value="active.qualificationConfirmed"
-              @update:model-value="updateField(active, 'qualificationConfirmed', $event === true)"
-              label="I confirm the selected historical qualification."
-              data-test="qualification-confirmed" />
-            <v-checkbox
-              :disabled="writeLocked"
-              :model-value="active.validityConfirmed"
-              @update:model-value="updateField(active, 'validityConfirmed', $event === true)"
-              label="I confirm the assessment date and validity of this historical source."
-              data-test="validity-confirmed" />
-            <v-row density="compact">
-              <v-col cols="12" sm="6">
-                <v-text-field
-                  :disabled="writeLocked"
-                  :model-value="active.assessorLabel"
-                  @update:model-value="updateField(active, 'assessorLabel', $event)"
-                  label="Original assessor source text (unverified unless matched)"
-                  variant="outlined"
-                  density="compact"
-                  data-test="assessor-label" />
-              </v-col>
-              <v-col cols="12" sm="6">
-                <v-text-field
-                  :disabled="writeLocked"
-                  :model-value="active.assessorQuery"
-                  label="Original assessor namecode (optional)"
-                  variant="outlined"
-                  density="compact"
-                  data-test="assessor-query"
-                  @update:model-value="editAssessorQuery(active, $event)" />
-                <v-btn
-                  size="small"
-                  variant="text"
-                  :loading="active.matchingAssessor"
-                  :disabled="writeLocked || !active.assessorQuery"
-                  @click="matchIdentity(active, 'assessor')">
-                  Match original assessor
-                </v-btn>
-              </v-col>
-              <v-col cols="12">
-                <v-select
-                  :disabled="writeLocked"
-                  :model-value="active.assessorEmployeeId"
-                  @update:model-value="updateField(active, 'assessorEmployeeId', $event)"
-                  :items="active.assessorChoices"
-                  item-title="name"
-                  item-value="id"
-                  label="Verified original assessor (optional)"
-                  variant="outlined"
-                  density="compact"
-                  clearable
-                  data-test="assessor-choice" />
-              </v-col>
-            </v-row>
-            <p class="text-body-small">
-              {{
-                active.assessorEmployeeId === null
-                  ? "Unverified source text gives no employee access."
-                  : "Matched original assessor identity will be recorded."
-              }}
-              The importing employee and import time are recorded separately.
-            </p>
-
-            <h3 class="text-title-medium mt-6 mb-3">Criterion and level mapping</h3>
-            <p class="text-body-small mb-3">
-              Suggestions require your confirmation. Unmapped is explicit, not a request to infer.
-              Source zero is a real score. Map each score to a labelled proficiency level or
-              explicitly choose Not assessed. Clearing a mapping leaves it unmapped.
-            </p>
-            <notice-message v-for="warning in active.mappingWarnings" :key="warning" type="warning">
-              {{ warning }}
-            </notice-message>
-            <v-row
-              v-for="code in Object.keys(active.mapping.criteria)"
-              :key="code"
-              density="compact"
-              class="align-center">
-              <v-col cols="12" sm="8">
-                <v-select
-                  :disabled="writeLocked"
-                  :model-value="active.mapping.criteria[code]"
-                  @update:model-value="updateCriterion(active, code, $event)"
-                  :items="criterionOptions(active)"
-                  :label="`Source ${code} → pinned criterion`"
-                  clearable
-                  variant="outlined"
-                  density="compact"
-                  :data-test="`criterion-${code}`" />
-              </v-col>
-              <v-col cols="12" sm="4">
-                <v-checkbox
-                  :disabled="writeLocked"
-                  :model-value="active.mapping.excludedCodes.includes(code)"
-                  :label="`Exclude source code ${code}`"
-                  @update:model-value="excludeCode(active, code, $event === true)" />
-              </v-col>
-            </v-row>
-            <v-row density="compact">
-              <v-col
-                v-for="score in Object.keys(active.mapping.levels)"
-                :key="score"
-                cols="12"
-                sm="6">
-                <v-select
-                  :disabled="writeLocked"
-                  :model-value="active.mapping.levels[score]"
-                  @update:model-value="updateLevel(active, score, $event)"
-                  :items="levelOptions(active)"
-                  :label="`Source score ${score} → configured level`"
-                  clearable
-                  variant="outlined"
-                  density="compact"
-                  :data-test="`level-${score}`" />
-              </v-col>
-            </v-row>
-            <v-checkbox
-              :disabled="writeLocked"
-              :model-value="active.mappingConfirmed"
-              @update:model-value="updateField(active, 'mappingConfirmed', $event === true)"
-              label="I have reviewed and confirm this file's criterion, score and exclusion mappings."
-              data-test="mapping-confirmed" />
-
-            <h3 class="text-title-medium mt-6 mb-3">Inspected source rows</h3>
-            <v-data-table
-              :headers="sourceHeaders"
-              :items="active.inspection.rows"
-              item-value="row"
-              :items-per-page="10"
-              density="compact"
-              data-test="source-rows">
-              <template #item="{ item }">
-                <tr>
-                  <td>{{ item.row }} · {{ item.area }}</td>
-                  <td>{{ criterionLabel({ code: item.code, name: item.title }) }}</td>
-                  <td>{{ item.selfScore ?? "Unassessed" }}</td>
-                  <td class="historical-narrative">{{ item.evidence }}</td>
-                  <td>{{ item.assessorScore ?? "Unassessed" }}</td>
-                  <td class="historical-narrative">{{ item.notes }}</td>
-                </tr>
-              </template>
-              <template #no-data>
-                <p class="py-6">No source criteria found. Check the selected columns.</p>
-              </template>
-            </v-data-table>
-          </template>
-        </template>
-        <template v-if="employeeGroups.length">
-          <h3 class="text-title-medium mt-6 mb-3">
-            Qualification backfill - one decision per employee
-          </h3>
-          <p class="text-body-small mb-3">
-            Fill only when no qualification is recorded. Existing recognition and primary
-            qualification are never overwritten; revoked recognition is not automatically
-            reinstated.
-          </p>
-          <div v-for="group in employeeGroups" :key="group.id">
-            <v-select
-              :disabled="writeLocked"
-              :model-value="backfill[String(group.id)]"
-              @update:model-value="updateBackfill(group.id, $event)"
-              :items="[
-                { title: 'Leave unchanged (no backfill)', value: null },
-                ...group.qualifications,
-              ]"
-              :label="`${group.name} · confirmed backfill qualification`"
-              variant="outlined"
-              density="compact"
-              :data-test="`backfill-${group.id}`" />
-            <v-checkbox
-              v-if="backfill[String(group.id)] != null"
-              :disabled="writeLocked"
-              :model-value="reaward[String(group.id)] === backfill[String(group.id)]"
-              @update:model-value="updateReaward(group.id, $event === true)"
-              :label="`${group.name} · I confirm re-awarding this qualification if previously revoked, using a new assessment. The previous revocation will remain in history.`"
-              :data-test="`reaward-${group.id}`" />
-          </div>
-        </template>
-        <notice-message v-if="checkError" type="error">{{ checkError }}</notice-message>
-        <p v-if="checking" role="status">Checking proposed imports…</p>
-        <ul v-if="validationErrors.length" class="text-body-small mt-3 pl-5">
-          <li v-for="error in validationErrors" :key="error">{{ error }}</li>
-        </ul>
-        <section v-if="preview" class="mt-6" data-test="import-preview">
-          <h3 class="text-title-medium mb-3">Proposed actions - not yet imported</h3>
-          <p class="text-body-small">
-            Each employee's selected files are atomic; the whole batch is not. Remove invalid
-            employees or files and check again before importing.
-          </p>
-          <v-card
-            v-for="(file, index) in preview.files"
-            :key="`${file.filename}-${index}`"
-            variant="outlined"
-            class="mt-3">
-            <v-card-text>
-              <strong>{{ file.filename }}</strong>
-              · {{ employeeName(file.employeeId) }} · {{ qualificationName(file.competencyId) }} ·
-              {{ file.assessmentDate }} · {{ file.criteria }} criteria
-              <v-chip
-                class="ml-2"
-                size="small"
-                variant="outlined"
-                :color="
-                  file.status === 'invalid'
-                    ? 'error'
-                    : file.status === 'duplicate'
-                      ? 'warning'
-                      : 'info'
-                ">
-                {{
-                  file.status === "new"
-                    ? "New historical record"
-                    : file.status === "duplicate"
-                      ? "Duplicate - skip"
-                      : "Invalid"
-                }}
-              </v-chip>
-              <p v-for="error in file.errors" :key="error" class="text-error mt-2">{{ error }}</p>
-              <p v-for="warning in file.warnings" :key="warning" class="mt-2">{{ warning }}</p>
-            </v-card-text>
-          </v-card>
-          <div v-for="employee in preview.employees" :key="employee.employeeId" class="mt-4">
-            <strong>{{ employeeName(employee.employeeId) }}</strong>
-            · {{ employee.status === "imported" ? "Ready" : "Invalid" }} ·
-            {{ employee.imported }} new / {{ employee.skipped }} duplicates skipped ·
-            {{ qualificationAction(employee.qualification) }}
-            <p v-for="error in employee.errors" :key="error" class="text-error">{{ error }}</p>
-            <v-btn
-              variant="text"
-              size="small"
-              color="warning"
-              :disabled="writeLocked"
-              @click="removeEmployee(employee.employeeId)">
-              Remove employee from batch
-            </v-btn>
-          </div>
-        </section>
-      </v-card-text>
-      <v-card-actions>
-        <v-spacer />
-        <v-btn variant="text" :disabled="writeLocked" @click="reviewModel = false">
-          Close review
-        </v-btn>
-        <v-btn color="primary" :loading="checking" :disabled="!canCheck" @click="checkImport">
-          Check import
-        </v-btn>
-        <v-btn
-          v-if="preview"
-          color="secondary"
-          :disabled="!canImportChecked"
-          @click="openConfirmation">
-          Review and import
-        </v-btn>
-      </v-card-actions>
-    </v-card>
-  </v-dialog>
+    v-model:active-key="activeKey"
+    v-bind="reviewDialogState"
+    :actions="reviewDialogActions" />
 
   <confirm-dialog
     v-if="importMode"
     v-model="confirmationModel"
     title="Import the checked historical assessments?"
-    message="Import the proposed historical records and confirmed fill-only qualification decisions. Exact duplicates are skipped. Each employee is atomic, not the whole batch. This does not create a modern approval."
+    message="Import the proposed historical records and confirmed fill-only qualification decisions. Add omitted evidence only from the identical original workbook; retained ratings and recognition are unchanged by supplements. Exact duplicates are skipped. Each employee is atomic, not the whole batch. This does not create a modern approval."
     confirm-label="Import historical records"
     :loading="importing"
     :persistent="importing"
@@ -620,10 +185,21 @@ import type {
 } from "@nlistly/shared";
 import { criterionLabel } from "@nlistly/shared";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+import HistoricalAssessmentReviewDialog from "@/components/transfer/HistoricalAssessmentReviewDialog.vue";
+import type {
+  HistoricalAssessmentImportDraft as Draft,
+  HistoricalAssessmentReviewState,
+  HistoricalAssessmentReviewActions,
+} from "@/components/transfer/historicalAssessmentReview";
 import {
   defaultHistoricalColumns,
+  historicalCriterionChoices,
   suggestHistoricalMapping,
 } from "@/lib/transfer/historicalMapping";
+import {
+  historicalAssessmentStepErrors,
+  historicalColumnsValid,
+} from "@/lib/transfer/historicalAssessmentValidation";
 import PageHeader from "@/components/common/PageHeader.vue";
 import NoticeMessage from "@/components/common/NoticeMessage.vue";
 
@@ -715,39 +291,7 @@ async function loadRecords() {
     if (alive && generation === recordGeneration) loadingRecords.value = false;
   }
 }
-type Draft = {
-  key: number;
-  file: File;
-  filename: string;
-  content: string;
-  loading: boolean;
-  error: string;
-  inspection: HistoricalInspection | null;
-  inspectSequence: number;
-  inspectedColumns: string;
-  mapping: HistoricalMapping;
-  mappingChoices: Pick<HistoricalMapping, "criteria" | "levels">;
-  mappingWarnings: string[];
-  mappingConfirmed: boolean;
-  employeeQuery: string;
-  employeeChoices: CapabilityEmployeeChoice[];
-  employeeId: number | null;
-  matchingEmployee: boolean;
-  employeeMatch: number;
-  assessorQuery: string;
-  assessorChoices: CapabilityEmployeeChoice[];
-  assessorEmployeeId: number | null;
-  matchingAssessor: boolean;
-  assessorMatch: number;
-  frameworkVersionId: number | null;
-  assessmentDate: string;
-  assessorLabel: string;
-  qualificationConfirmed: boolean;
-  validityConfirmed: boolean;
-  profileId: number | null;
-  profileName: string;
-  profileMapping: HistoricalMapping | null;
-};
+
 const selectedFiles = ref<File[]>([]);
 const drafts = ref<Draft[]>([]);
 const activeKey = ref<number | null>(null);
@@ -761,23 +305,7 @@ const frameworkOptions = computed(
       value: framework.id,
     })) ?? []
 );
-const columnFields: Array<{ key: keyof HistoricalColumns; label: string }> = [
-  { key: "area", label: "Area column" },
-  { key: "code", label: "Code column" },
-  { key: "title", label: "Title column" },
-  { key: "selfScore", label: "Self score column" },
-  { key: "evidence", label: "Evidence column" },
-  { key: "assessorScore", label: "Assessor score column" },
-  { key: "notes", label: "Assessor notes column" },
-];
-const sourceHeaders = [
-  { title: "Row / area", key: "row" },
-  { title: "Code / title", key: "code" },
-  { title: "Self score", key: "selfScore" },
-  { title: "Self evidence", key: "evidence" },
-  { title: "Assessor score", key: "assessorScore" },
-  { title: "Assessor comment", key: "notes" },
-];
+
 let generation = 0;
 let fileKey = 0;
 const current = (value: number) => alive && value === generation;
@@ -785,16 +313,21 @@ function frameworkFor(draft: Draft) {
   return context.value?.frameworks.find((framework) => framework.id === draft.frameworkVersionId);
 }
 function criterionOptions(draft: Draft) {
-  return (
-    frameworkFor(draft)?.snapshot.criteria.map((criterion) => ({
-      title: criterionLabel(criterion),
-      value: criterion.criterionId,
-    })) ?? []
-  );
+  const framework = frameworkFor(draft);
+  return framework
+    ? historicalCriterionChoices(framework.snapshot, context.value?.criteria ?? []).map(
+        (criterion) => ({
+          title:
+            criterionLabel(criterion) +
+            (criterion.outside ? " · Outside qualification targets" : ""),
+          value: criterion.criterionId,
+        })
+      )
+    : [];
 }
 function levelOptions(draft: Draft) {
   return [
-    { title: "Not assessed", value: "unassessed" },
+    { title: "Not assessed", value: "unassessed" as const },
     ...(frameworkFor(draft)?.snapshot.levels.map((level) => ({
       title: level.label,
       value: level.rank,
@@ -1051,6 +584,7 @@ function qualificationName(id: number) {
   );
 }
 function qualificationAction(action: string) {
+  if (action === "reconciled") return "Record existing profile qualification as an award";
   if (action === "reawarded")
     return "Re-award revoked qualification - previous revocation retained";
   return action === "set"
@@ -1139,54 +673,20 @@ watch(
   { flush: "sync" }
 );
 function validColumns(draft: Draft) {
-  return Object.values(draft.mapping.columns).every((column) => /^[A-Z]{1,2}$/.test(column));
+  return historicalColumnsValid(draft.mapping.columns);
 }
 function draftErrors(draft: Draft): string[] {
-  const errors: string[] = [];
-  if (!draft.inspection || draft.loading || draft.matchingEmployee || draft.matchingAssessor)
-    errors.push("Finish inspection and identity matching.");
-  if (!draft.employeeChoices.some((choice) => choice.id === draft.employeeId))
-    errors.push("Select an exact matched employee.");
-  const framework = frameworkFor(draft);
-  if (!framework) errors.push("Select an authorised pinned framework.");
-  if (
-    !/^\d{4}-\d{2}-\d{2}$/.test(draft.assessmentDate) ||
-    !Number.isFinite(Date.parse(draft.assessmentDate)) ||
-    new Date(draft.assessmentDate).toISOString().slice(0, 10) !== draft.assessmentDate
-  )
-    errors.push("Enter a valid historical assessment date.");
-  if (!draft.qualificationConfirmed || !draft.validityConfirmed)
-    errors.push("Confirm the historical qualification, date and source validity.");
-  if (!validColumns(draft) || draft.inspectedColumns !== JSON.stringify(draft.mapping.columns))
-    errors.push("Re-inspect the selected source columns.");
-  if (!draft.mappingConfirmed) errors.push("Confirm the criterion, score and exclusion mapping.");
-  if (
-    draft.assessorEmployeeId !== null &&
-    !draft.assessorChoices.some((choice) => choice.id === draft.assessorEmployeeId)
-  )
-    errors.push("Select a matched original assessor, or clear it to retain unverified text.");
-  if (framework && draft.inspection) {
-    const included = draft.inspection.rows.filter(
-      (row) => !draft.mapping.excludedCodes.includes(row.code)
-    );
-    if (!included.length) errors.push("Include at least one assessed criterion.");
-    for (const row of included) {
-      if (
-        !framework.snapshot.criteria.some(
-          (criterion) => criterion.criterionId === draft.mapping.criteria[row.code]
+  return [
+    ...new Set(
+      Object.values(
+        historicalAssessmentStepErrors(
+          draft,
+          frameworkFor(draft)?.snapshot,
+          context.value?.criteria ?? []
         )
-      )
-        errors.push(`Map ${row.code} to a pinned criterion or explicitly exclude it.`);
-      for (const score of [row.selfScore, row.assessorScore])
-        if (
-          score !== null &&
-          draft.mapping.levels[score] !== "unassessed" &&
-          !framework.snapshot.levels.some((level) => level.rank === draft.mapping.levels[score])
-        )
-          errors.push(`Map source score ${score} to a configured level.`);
-    }
-  }
-  return [...new Set(errors)];
+      ).flat()
+    ),
+  ];
 }
 const validationErrors = computed(() =>
   drafts.value.flatMap((draft) => draftErrors(draft).map((error) => `${draft.filename}: ${error}`))
@@ -1564,6 +1064,65 @@ async function importBatch() {
     if (current(mine)) importing.value = false;
   }
 }
+const reviewDialogState = computed<HistoricalAssessmentReviewState>(() => ({
+  drafts: drafts.value,
+  fileValidation: Object.fromEntries(
+    drafts.value.map((draft) => [
+      draft.key,
+      historicalAssessmentStepErrors(
+        draft,
+        frameworkFor(draft)?.snapshot,
+        context.value?.criteria ?? []
+      ),
+    ])
+  ),
+  results: results.value,
+  active: active.value,
+  frameworkOptions: frameworkOptions.value,
+  writeLocked: writeLocked.value,
+  profileError: profileError.value,
+  profileNotice: profileNotice.value,
+  canSaveProfile: canSaveProfile.value,
+  profileSaving: profileSaving.value,
+  profileNeedsRefresh: profileNeedsRefresh.value,
+  employeeGroups: employeeGroups.value,
+  backfill: backfill.value,
+  reaward: reaward.value,
+  checkError: checkError.value,
+  checking: checking.value,
+  validationErrors: validationErrors.value,
+  preview: preview.value,
+  canCheck: canCheck.value,
+  canImportChecked: canImportChecked.value,
+}));
+const reviewDialogActions: HistoricalAssessmentReviewActions = {
+  removeFile,
+  reinspect,
+  changeFramework,
+  changeColumn,
+  validColumns,
+  profileChoices,
+  applyProfile,
+  updateField,
+  saveProfile,
+  refreshProfiles,
+  editEmployeeQuery,
+  matchIdentity,
+  editAssessorQuery,
+  updateCriterion,
+  criterionOptions,
+  excludeCode,
+  updateLevel,
+  levelOptions,
+  updateBackfill,
+  updateReaward,
+  employeeName,
+  qualificationName,
+  qualificationAction,
+  removeEmployee,
+  checkImport,
+  openConfirmation,
+};
 function clearFilters() {
   search.value = "";
   disciplineFilter.value = null;
@@ -1579,10 +1138,3 @@ onBeforeUnmount(() => {
   ++recordGeneration;
 });
 </script>
-
-<style scoped>
-.historical-narrative {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-</style>

@@ -675,6 +675,23 @@ export function createCapabilityDevelopmentStore(database: Database = db) {
                     phase: "self" | "reviewer"
                   ): CapabilityPersonalObservation | null {
                     let selected: CapabilityPersonalObservation | null = null;
+                    let selectedFinal = false;
+                    function consider(candidate: CapabilityPersonalObservation, final: boolean) {
+                      const at = (observation: CapabilityPersonalObservation) =>
+                        Date.parse(
+                          observation.source === "historical"
+                            ? observation.observedAt
+                            : observation.submittedAt
+                        );
+                      if (
+                        !selected ||
+                        (final && !selectedFinal) ||
+                        (final === selectedFinal && at(candidate) > at(selected))
+                      ) {
+                        selected = candidate;
+                        selectedFinal = final;
+                      }
+                    }
                     for (const source of observations) {
                       const { assessment, review } = source;
                       const snapshot = source.framework.snapshot;
@@ -682,7 +699,9 @@ export function createCapabilityDevelopmentStore(database: Database = db) {
                         phase === "self"
                           ? assessment.phase === "self" &&
                             assessment.authorEmployeeId === review.employeeId
-                          : (assessment.phase === "approver" && finalReviews.has(review.id)) ||
+                          : (assessment.phase === "approver" &&
+                              assessment.authorEmployeeId === review.approverEmployeeId &&
+                              finalReviews.has(review.id)) ||
                             (assessment.phase === "reviewer" &&
                               assessment.authorEmployeeId === review.reviewerEmployeeId &&
                               !finalReviews.has(review.id));
@@ -706,14 +725,17 @@ export function createCapabilityDevelopmentStore(database: Database = db) {
                         !framework!.snapshot.levels.some((l) => l.rank === rank)
                       )
                         continue;
-                      selected = {
-                        phase: assessment.phase,
-                        rank,
-                        reviewId: review.id,
-                        reviewState: review.state,
-                        submittedAt: assessment.submittedAt!.toISOString(),
-                      };
-                      break;
+                      consider(
+                        {
+                          phase: assessment.phase,
+                          rank,
+                          reviewId: review.id,
+                          reviewState: review.state,
+                          submittedAt: assessment.submittedAt!.toISOString(),
+                        },
+                        phase === "reviewer" &&
+                          (assessment.phase === "approver" || review.state === "approved")
+                      );
                     }
                     for (const source of historical
                       .filter((source) => source.phase === phase)
@@ -742,11 +764,8 @@ export function createCapabilityDevelopmentStore(database: Database = db) {
                         !framework!.snapshot.levels.some((level) => level.rank === rank)
                       )
                         continue;
-                      if (
-                        !selected ||
-                        Date.parse(source.assessmentDate) > Date.parse(selected.submittedAt)
-                      )
-                        selected = {
+                      consider(
+                        {
                           source: "historical",
                           phase,
                           rank,
@@ -755,8 +774,9 @@ export function createCapabilityDevelopmentStore(database: Database = db) {
                           submittedAt: null,
                           observedAt: source.assessmentDate,
                           historicalAssessmentId: source.historicalAssessmentId,
-                        };
-                      break;
+                        },
+                        phase === "reviewer"
+                      );
                     }
                     return selected;
                   }

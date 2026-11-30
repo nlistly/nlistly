@@ -1,4 +1,10 @@
-import type { AssessmentAnswer, FrameworkSnapshot } from "../capability/capability.js";
+import type {
+  AssessmentAnswer,
+  CriterionSnapshot,
+  FrameworkSnapshot,
+} from "../capability/capability.js";
+
+export type HistoricalCriterionSnapshot = Omit<CriterionSnapshot, "targetRank">;
 
 export type HistoricalColumns = {
   area: string;
@@ -18,6 +24,8 @@ export type HistoricalSourceRow = {
   evidence: string;
   assessorScore: string | null;
   notes: string;
+  /** Server-pinned definition for evidence outside the qualification targets. */
+  mappedCriterion?: HistoricalCriterionSnapshot;
 };
 export type HistoricalInspection = {
   filename: string;
@@ -57,7 +65,7 @@ export type HistoricalFilePreview = {
   employeeId: number;
   competencyId: number;
   assessmentDate: string;
-  status: "new" | "duplicate" | "invalid";
+  status: "new" | "duplicate" | "supplement" | "invalid";
   contentHash: string;
   errors: string[];
   warnings: string[];
@@ -68,7 +76,8 @@ export type HistoricalEmployeeResult = {
   status: "imported" | "invalid";
   imported: number;
   skipped: number;
-  qualification: "set" | "unchanged" | "revoked_conflict" | "reawarded";
+  supplemented?: number;
+  qualification: "set" | "unchanged" | "revoked_conflict" | "reawarded" | "reconciled";
   errors: string[];
 };
 export type HistoricalPreview = {
@@ -86,6 +95,7 @@ export type HistoricalImportContext = {
     name: string;
     disciplineId: number;
     scaleVersionId: number;
+    archivedAt?: string | null;
   }>;
   profiles: Array<{
     id: number;

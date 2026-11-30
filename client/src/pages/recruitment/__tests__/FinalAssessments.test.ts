@@ -5,6 +5,11 @@ import type { ApplicantWithScores, Rar, RarOptions, RoundScoreBreakdown } from "
 import { FINAL_ASSESSMENT_STATE, OFFER_STATE } from "@nlistly/shared";
 import FinalAssessments from "@/pages/recruitment/FinalAssessments.vue";
 import RequisitionIdentifier from "@/components/recruitment/RequisitionIdentifier.vue";
+import {
+  adoptSession,
+  clearSession,
+  type CurrentUser,
+} from "@/composables/platform/useCurrentUser";
 
 const SLOT_STUB = { template: "<div><slot /></div>" };
 const BTN_STUB = { template: '<button v-bind="$attrs"><slot /></button>' };
@@ -167,6 +172,16 @@ function postedBodies(fetchImpl: ReturnType<typeof vi.fn>) {
 }
 
 beforeEach(() => {
+  adoptSession({
+    username: "ann",
+    displayName: "Ann",
+    role: "manager",
+    employeeId: 7,
+    firstName: "Ann",
+    lastName: "A",
+    preferredScheme: null,
+    preferredMode: null,
+  });
   vi.stubGlobal("matchMedia", (media: string): MediaQueryList => ({
     matches: true,
     media,
@@ -180,10 +195,162 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearSession();
   vi.unstubAllGlobals();
 });
 
 describe("FinalAssessments page", () => {
+  async function assign(
+    wrapper: Awaited<ReturnType<typeof mountPage>>["wrapper"],
+    method: string,
+    id = 1
+  ) {
+    if (method === "button") {
+      const button = wrapper.get(`[data-test="fa-${id}"] button`);
+      expect(button.text()).toBe("Select for offer");
+      await button.trigger("click");
+    } else {
+      await wrapper.get(`[data-test="fa-${id}"] .applicant-card`).trigger("dragstart");
+      await wrapper.get('[data-test="slot-0"]').trigger("drop");
+    }
+    await flushPromises();
+  }
+
+  it.each(["button", "drag"])(
+    "assigns with %s without opening scores and preserves scores in the offer",
+    async (method) => {
+      const scored = applicant({
+        id: 1,
+        technicalAverage: 4,
+        rounds: { technical: round({ average: 4 }), "soft-skills": null },
+      });
+      const {
+        technicalAverage: _technical,
+        softSkillsAverage: _soft,
+        rounds: _rounds,
+        ...plain
+      } = scored;
+      const { wrapper, fetchImpl } = await mountPage([scored], () => ({
+        ok: true,
+        status: 200,
+        json: async () => [{ ...plain, workflowStateId: 6, workflowStateName: OFFER_STATE }],
+      }));
+      await assign(wrapper, method);
+      expect(postedBodies(fetchImpl)).toEqual([{ applicantIds: [1], workflowStateId: 6 }]);
+      expect(wrapper.find('[data-test="score-dialog"]').exists()).toBe(false);
+      expect(wrapper.find('[data-test="fa-1"]').exists()).toBe(false);
+      expect(wrapper.text()).toContain("Sam Applicant1 moved to Offer.");
+      await wrapper.get('[data-test="slot-0"] [role="button"]').trigger("click");
+      expect(wrapper.get('[data-test="score-dialog"]').text()).toContain("4.0 / 5");
+    }
+  );
+
+  it.each(["button", "drag"])(
+    "blocks %s while another assignment is pending, then recovers",
+    async (method) => {
+      let resolve!: (value: unknown) => void;
+      const pending = new Promise((done) => {
+        resolve = done;
+      });
+      const rows = [applicant({ id: 1 }), applicant({ id: 2 })];
+      const { wrapper, fetchImpl } = await mountPage(rows, () => ({
+        ok: true,
+        status: 200,
+        json: () => pending,
+      }));
+      await assign(wrapper, method);
+      expect(wrapper.get('[data-test="fa-2"] button').attributes("disabled")).toBeDefined();
+      await assign(wrapper, method, 2);
+      expect(postedBodies(fetchImpl)).toHaveLength(1);
+      resolve(
+        rows.map((row) =>
+          row.id === 1 ? { ...row, workflowStateId: 6, workflowStateName: OFFER_STATE } : row
+        )
+      );
+      await flushPromises();
+      expect(wrapper.get('[data-test="fa-2"] button').attributes("disabled")).toBeUndefined();
+    }
+  );
+
+  it.each(["Offer", "Hired"])(
+    "counts %s toward capacity, including an apparently empty offer slot",
+    async (state) => {
+      const { wrapper, fetchImpl } = await mountPage(
+        [
+          applicant({ id: 1 }),
+          applicant({
+            id: 5,
+            workflowStateId: state === "Offer" ? 6 : 7,
+            workflowStateName: state,
+          }),
+        ],
+        undefined,
+        { rar: { quantity: 1 } }
+      );
+      expect(wrapper.get('[data-test="fa-1"] button').attributes("disabled")).toBeDefined();
+      await assign(wrapper, "button");
+      await assign(wrapper, "drag");
+      expect(postedBodies(fetchImpl)).toEqual([]);
+      expect(wrapper.find('[data-test="fa-1"]').exists()).toBe(true);
+    }
+  );
+
+  it.each(["user", null] as CurrentUser["role"][])(
+    "blocks both assignment methods with role %s",
+    async (role) => {
+      const { wrapper, fetchImpl } = await mountPage([applicant({ id: 1 })]);
+      adoptSession({
+        username: "ann",
+        displayName: "Ann",
+        role,
+        employeeId: 7,
+        firstName: "Ann",
+        lastName: "A",
+        preferredScheme: null,
+        preferredMode: null,
+      });
+      await flushPromises();
+      expect(wrapper.get('[data-test="fa-1"] button').attributes("disabled")).toBeDefined();
+      await assign(wrapper, "button");
+      await assign(wrapper, "drag");
+      expect(postedBodies(fetchImpl)).toEqual([]);
+    }
+  );
+
+  it.each(["button", "drag"])(
+    "keeps the applicant and enables retry after a %s server error",
+    async (method) => {
+      let fail = true;
+      const row = applicant({ id: 1 });
+      const { wrapper, fetchImpl } = await mountPage([row], () => ({
+        ok: !fail,
+        status: fail ? 409 : 200,
+        json: async () =>
+          fail
+            ? { error: "Capacity changed." }
+            : [{ ...row, workflowStateId: 6, workflowStateName: OFFER_STATE }],
+      }));
+      await assign(wrapper, method);
+      expect(wrapper.text()).toContain("Capacity changed.");
+      expect(wrapper.find('[data-test="fa-1"]').exists()).toBe(true);
+      expect(wrapper.get('[data-test="fa-1"] button').attributes("disabled")).toBeUndefined();
+      fail = false;
+      await assign(wrapper, method);
+      expect(postedBodies(fetchImpl)).toHaveLength(2);
+      expect(wrapper.text()).not.toContain("Capacity changed.");
+      expect(wrapper.find('[data-test="fa-1"]').exists()).toBe(false);
+    }
+  );
+
+  it("reports a network rejection without losing the applicant", async () => {
+    const { wrapper } = await mountPage([applicant({ id: 1 })], () => {
+      throw new Error("Offline.");
+    });
+    await assign(wrapper, "button");
+    expect(wrapper.text()).toContain("Offline.");
+    expect(wrapper.get('[data-test="fa-1"] button').attributes("disabled")).toBeUndefined();
+  });
+
   it("uses the stored RAR status colour in the summary", async () => {
     const { wrapper } = await mountPage([], undefined, {
       rar: { statusName: "Custom status", statusColor: "#ab12ef" },

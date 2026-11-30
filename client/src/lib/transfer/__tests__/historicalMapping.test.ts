@@ -53,7 +53,7 @@ const framework: FrameworkSnapshot = {
 };
 const criteria: HistoricalImportContext["criteria"] = [
   { id: 11, code: "DES", name: "Design", disciplineId: 2, scaleVersionId: 3 },
-  { id: 99, code: "OTHER", name: "Other framework", disciplineId: 2, scaleVersionId: 3 },
+  { id: 99, code: "OTHER", name: "Other framework", disciplineId: 2, scaleVersionId: 99 },
 ];
 const row = (
   code: string,
@@ -71,6 +71,24 @@ const row = (
 });
 
 describe("historical mapping suggestions", () => {
+  it("maps a same-discipline, same-scale criterion outside the qualification instead of forcing exclusion", () => {
+    const extra = {
+      id: 100,
+      code: "PM3_3",
+      name: "Project objectives",
+      disciplineId: 2,
+      scaleVersionId: 3,
+    };
+    const result = suggestHistoricalMapping(
+      [{ ...row("PM3_3", "Project objectives", "0"), assessorScore: "Developing" }],
+      framework,
+      [...criteria, extra]
+    );
+    expect(result.mapping.criteria.PM3_3).toBe(100);
+    expect(result.mapping.levels).toEqual({ "0": 1, Developing: 2 });
+    expect(result.warnings).toEqual([]);
+  });
+
   it("preserves explicit unassessed mappings from profiles and reinspection while leaving null unmapped", () => {
     const profile = {
       columns: defaultHistoricalColumns(),
@@ -132,7 +150,7 @@ describe("historical mapping suggestions", () => {
     expect(restored.mapping.criteria).toEqual({ DES: null, legacy: null });
     expect(restored.mapping.levels).toEqual({ "0": null, "2": null, Developing: 2 });
     expect(restored.mapping.excludedCodes).toEqual(["legacy"]);
-    expect(restored.warnings.join(" ")).toContain("not in the pinned");
+    expect(restored.warnings.join(" ")).toContain("not compatible");
     expect(previous.criteria.legacy).toBe(99);
   });
   it("HUI-02 restores unseen saved-profile keys after a current-row projection without replacing explicit edits or nulls", () => {
@@ -172,11 +190,11 @@ describe("historical mapping suggestions", () => {
     });
     expect(restored.mapping.columns).toEqual(profile.columns);
     expect(restored.mapping.excludedCodes).toEqual(["OMIT"]);
-    expect(restored.warnings.join(" ")).toContain("not in the pinned");
+    expect(restored.warnings.join(" ")).toContain("not compatible");
     expect(profile.criteria.FOREIGN).toBe(99);
     expect(profile.levels.Foreign).toBe(99);
   });
-  it("suggests only pinned criteria by exact code, then unique exact title, and discloses disagreement", () => {
+  it("suggests only compatible criteria by exact code, then unique exact title, and discloses disagreement", () => {
     const result = suggestHistoricalMapping(
       [
         row("DES", "Different title"),
@@ -192,7 +210,7 @@ describe("historical mapping suggestions", () => {
     expect(result.warnings.join(" ")).toContain("DES");
     expect(result.warnings.join(" ")).toContain("title differs");
     expect(result.warnings.join(" ")).toContain(
-      "OTHER: this code is in the catalogue but not in the selected framework revision."
+      "OTHER: this code is in the catalogue but not compatible with the selected discipline and scale."
     );
     expect(result.warnings.join(" ")).toContain("ambiguous");
   });

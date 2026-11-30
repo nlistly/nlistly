@@ -49,7 +49,7 @@ import type { ReviewStore } from "../../db/recruitment/review.js";
 import type { ReportStore } from "../../db/recruitment/reports.js";
 import type { AvailabilityStore } from "../../db/scope/availability.js";
 import type { SuggestionStore } from "../../db/recruitment/suggestions.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createApp as createServerApp, type AppOptions } from "../app.js";
 
 function createApp(options: AppOptions = {}) {
@@ -1443,16 +1443,9 @@ describe("availability calendar route", () => {
 });
 
 describe("SPA serving", () => {
-  const savedServeClient = process.env.SERVE_CLIENT;
-  afterEach(() => {
-    if (savedServeClient === undefined) delete process.env.SERVE_CLIENT;
-    else process.env.SERVE_CLIENT = savedServeClient;
-  });
-
   it("serves the built SPA shell for client-side routes", async () => {
     const distIndex = new URL("../../../../client/dist/index.html", import.meta.url).pathname;
     if (!existsSync(distIndex)) return;
-    if (distIndex.split("/").some((part) => part.length > 1 && part.startsWith("."))) return;
     const response = await request(
       createApp({ organisationStore: delegatedSdgScopeFixture(), databaseCheck: async () => true })
     ).get("/applicants");
@@ -1478,16 +1471,6 @@ describe("SPA serving", () => {
     ).get("/api/nope");
     expect(unknownApi.status).toBe(404);
     expect(unknownApi.text).not.toContain('<div id="app">');
-  });
-
-  it("serves API only when SERVE_CLIENT=false", async () => {
-    process.env.SERVE_CLIENT = "false";
-    const distIndex = new URL("../../../../client/dist/index.html", import.meta.url).pathname;
-    if (!existsSync(distIndex)) return;
-    const response = await request(
-      createApp({ organisationStore: delegatedSdgScopeFixture(), databaseCheck: async () => true })
-    ).get("/applicants");
-    expect(response.status).toBe(404);
   });
 });
 

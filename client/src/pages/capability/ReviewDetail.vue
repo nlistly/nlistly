@@ -105,6 +105,7 @@
     </v-card>
     <v-card v-if="editablePhase" class="mb-6 overflow-visible">
       <div
+        ref="progressHeader"
         class="assessment-progress position-sticky top-0 bg-surface"
         :class="editablePhase === 'approver' ? 'pa-4' : 'pa-5'"
         data-test="assessment-progress">
@@ -126,9 +127,20 @@
               are required for each.
             </p>
           </div>
-          <strong class="progress-value text-primary text-headline-small">
-            {{ progress.percentage }}%
-          </strong>
+          <div class="d-flex align-center flex-wrap ga-3">
+            <v-btn
+              type="button"
+              variant="text"
+              size="small"
+              prepend-icon="mdi-skip-next"
+              :disabled="!canJumpToIncomplete"
+              @click="nextIncompleteCriterion">
+              Next incomplete criterion
+            </v-btn>
+            <strong class="progress-value text-primary text-headline-small">
+              {{ progress.percentage }}%
+            </strong>
+          </div>
         </div>
         <v-progress-linear
           :model-value="progress.percentage"
@@ -191,8 +203,10 @@
           <v-btn @click="discardAndReload">Discard local answers and load current</v-btn>
         </template>
         <fieldset
+          ref="assessmentFields"
           class="assessment-fields border-0 pa-0"
           :disabled="busy || !contextCurrent"
+          @focusin="trackCriterionFocus"
           aria-label="Assessment answers">
           <final-assessment-criterion
             v-for="(criterion, index) in editablePhase === 'approver'
@@ -596,7 +610,11 @@ import {
   CapabilityRequestError,
   useCapability,
 } from "@/composables/capability/useCapability";
-import { assessmentError, validCalendarDate } from "@/lib/capability/capabilityForms";
+import {
+  assessmentAnswerIssue,
+  assessmentError,
+  validCalendarDate,
+} from "@/lib/capability/capabilityForms";
 import AssessmentCriterion from "@/components/capability/AssessmentCriterion.vue";
 import FinalAssessmentCriterion from "@/components/capability/FinalAssessmentCriterion.vue";
 import CapabilityStatus from "@/components/capability/CapabilityStatus.vue";
@@ -658,6 +676,64 @@ const progress = computed(() =>
     ? assessmentProgress(review.value.framework.snapshot, answers.value)
     : { complete: 0, total: 0, percentage: 0 }
 );
+const progressHeader = ref<HTMLElement | null>(null);
+const assessmentFields = ref<HTMLFieldSetElement | null>(null);
+const focusedCriterionId = ref<number | null>(null);
+const incompleteCriteria = computed(() => {
+  const framework = review.value?.framework.snapshot;
+  if (!framework) return [];
+  return framework.criteria.flatMap((criterion) => {
+    const issue = assessmentAnswerIssue(
+      framework,
+      answers.value.find((answer) => answer.criterionId === criterion.criterionId),
+      true
+    );
+    return issue ? [{ criterionId: criterion.criterionId, issue }] : [];
+  });
+});
+const canJumpToIncomplete = computed(() =>
+  Boolean(
+    editablePhase.value &&
+    !busy.value &&
+    contextCurrent.value &&
+    incompleteCriteria.value.length &&
+    (editablePhase.value !== "approver" || decisionContextReady.value)
+  )
+);
+function trackCriterionFocus(event: FocusEvent) {
+  if (!(event.target instanceof Element)) return;
+  const criterion = event.target.closest<HTMLElement>("[data-assessment-criterion]");
+  if (criterion) focusedCriterionId.value = Number(criterion.dataset.assessmentCriterion);
+}
+function nextIncompleteCriterion() {
+  if (!canJumpToIncomplete.value || !review.value) return;
+  const criteria = review.value.framework.snapshot.criteria;
+  const currentIndex = criteria.findIndex(
+    (criterion) => criterion.criterionId === focusedCriterionId.value
+  );
+  const next =
+    incompleteCriteria.value.find(
+      (candidate) =>
+        criteria.findIndex((criterion) => criterion.criterionId === candidate.criterionId) >
+        currentIndex
+    ) ?? incompleteCriteria.value[0];
+  if (!next) return;
+  const field = assessmentFields.value?.querySelector<HTMLElement>(
+    `[data-assessment-criterion="${next.criterionId}"] [data-assessment-field="${next.issue.field}"]` +
+      (next.issue.field === "reference"
+        ? `[data-reference-index="${next.issue.referenceIndex}"]`
+        : "")
+  );
+  const target =
+    field?.querySelector<HTMLElement>('[role="slider"]:not([aria-disabled="true"])') ??
+    field?.querySelector<HTMLElement>(
+      'textarea:not(:disabled):not([tabindex="-1"]), input:not(:disabled):not([type="hidden"]):not([tabindex="-1"])'
+    );
+  if (!target) return;
+  target.style.scrollMarginTop = `${(progressHeader.value?.getBoundingClientRect().height ?? 0) + 16}px`;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView?.({ block: "start", inline: "nearest", behavior: "instant" });
+}
 const stages = ["Self assessment", "Reviewer assessment", "Final decision"];
 const stageIndex = computed(() =>
   review.value?.state === "draft"
@@ -749,6 +825,9 @@ const editablePhase = computed(() => {
   )
     return "approver";
   return null;
+});
+watch([() => review.value?.id, editablePhase], () => {
+  focusedCriterionId.value = null;
 });
 const storedAssessment = computed(() =>
   editablePhase.value === "self"

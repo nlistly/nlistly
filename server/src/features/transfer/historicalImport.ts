@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   AssessmentAnswer,
   FrameworkSnapshot,
   HistoricalFileInput,
   HistoricalImportRequest,
   HistoricalInspection,
+  HistoricalCriterionSnapshot,
+  HistoricalSourceRow,
   HistoricalMapping,
 } from "@nlistly/shared";
 import { CapabilityError } from "../capability/capabilityError.js";
@@ -148,7 +151,8 @@ export function workbookContent(value: unknown): Buffer {
 export function prepareHistoricalFile(
   inspection: HistoricalInspection,
   input: HistoricalFileInput,
-  framework: FrameworkSnapshot
+  framework: FrameworkSnapshot,
+  additionalCriteria: readonly HistoricalCriterionSnapshot[] = []
 ) {
   if (!input.qualificationConfirmed || !input.validityConfirmed)
     throw new CapabilityError(
@@ -159,12 +163,35 @@ export function prepareHistoricalFile(
   const used = new Set<number>();
   const selfAnswers: AssessmentAnswer[] = [];
   const assessorAnswers: AssessmentAnswer[] = [];
-  const sourceRows = inspection.rows.filter(
-    (row) => !input.mapping.excludedCodes.includes(row.code)
-  );
+  const sourceRows = inspection.rows
+    .filter((row) => !input.mapping.excludedCodes.includes(row.code))
+    .map((row) => {
+      const id = input.mapping.criteria[row.code];
+      const mappedCriterion = framework.criteria.some((criterion) => criterion.criterionId === id)
+        ? undefined
+        : additionalCriteria.find((criterion) => criterion.criterionId === id);
+      return mappedCriterion
+        ? {
+            ...row,
+            mappedCriterion: {
+              criterionId: mappedCriterion.criterionId,
+              criterionRevision: mappedCriterion.criterionRevision,
+              code: mappedCriterion.code,
+              name: mappedCriterion.name,
+              description: mappedCriterion.description,
+              anchors: mappedCriterion.anchors.map(({ rank, text }) => ({ rank, text })),
+            },
+          }
+        : row;
+    });
   for (const row of sourceRows) {
     const id = input.mapping.criteria[row.code];
-    if (!id || !framework.criteria.some((criterion) => criterion.criterionId === id))
+    if (
+      !id ||
+      ![...framework.criteria, ...additionalCriteria].some(
+        (criterion) => criterion.criterionId === id
+      )
+    )
       throw new CapabilityError(
         400,
         "mapping_required",
@@ -216,4 +243,60 @@ export function prepareHistoricalFile(
     )
     .digest("hex");
   return { inspection, input, framework, selfAnswers, assessorAnswers, sourceRows, contentHash };
+}
+
+/** A confirmed re-import may append omitted evidence from the identical workbook,
+ * but never change a retained score, mapping, source cell or assessor identity. */
+export function historicalEvidenceChange(
+  existing: {
+    frameworkVersionId: number;
+    fileHash: string;
+    contentHash: string;
+    assessorEmployeeId: number | null;
+    assessorLabel: string;
+    selfAnswers: AssessmentAnswer[];
+    assessorAnswers: AssessmentAnswer[];
+    sourceRows: HistoricalSourceRow[];
+  },
+  value: ReturnType<typeof prepareHistoricalFile>
+): "duplicate" | "supplement" | "conflict" {
+  if (existing.contentHash === value.contentHash) return "duplicate";
+  if (
+    existing.fileHash !== value.inspection.fileHash ||
+    existing.frameworkVersionId !== value.input.frameworkVersionId ||
+    existing.assessorEmployeeId !== value.input.assessorEmployeeId ||
+    (existing.assessorEmployeeId === null &&
+      existing.assessorLabel !== (value.input.assessorLabel || "Unknown (unverified)"))
+  )
+    return "conflict";
+  const subset = <T>(left: readonly T[], right: readonly T[]) =>
+    left.every((item) => right.some((candidate) => isDeepStrictEqual(item, candidate)));
+  const contained = (left: typeof existing, right: typeof value | typeof existing) =>
+    subset(left.selfAnswers, right.selfAnswers) &&
+    subset(left.assessorAnswers, right.assessorAnswers) &&
+    subset(left.sourceRows, right.sourceRows);
+  if (
+    value.sourceRows.length < existing.sourceRows.length &&
+    contained({ ...existing, ...value }, existing)
+  )
+    return "duplicate";
+  if (!contained(existing, value) || value.sourceRows.length <= existing.sourceRows.length)
+    return "conflict";
+  const retainedCodes = new Set(existing.sourceRows.map((row) => row.code));
+  const prior = prepareHistoricalFile(
+    value.inspection,
+    {
+      ...value.input,
+      mapping: {
+        ...value.input.mapping,
+        excludedCodes: [
+          ...value.input.mapping.excludedCodes,
+          ...value.sourceRows.filter((row) => !retainedCodes.has(row.code)).map((row) => row.code),
+        ],
+      },
+    },
+    value.framework,
+    existing.sourceRows.flatMap((row) => (row.mappedCriterion ? [row.mappedCriterion] : []))
+  );
+  return prior.contentHash === existing.contentHash ? "supplement" : "conflict";
 }

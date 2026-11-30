@@ -12,6 +12,76 @@ describe.skipIf(!url)("discipline lead final assessments on owned PostgreSQL and
   }, 30000);
   afterAll(async () => f?.cleanup());
 
+  it.each(["approve", "reject"] as const)(
+    "keeps actual lead ratings as the cross-qualification baseline after %s despite a newer manager submission",
+    async (decision) => {
+      const lower = await f.target();
+      const draft = await f.frameworks.createFramework(
+        lower.competencyId,
+        { scaleVersionId: f.scale.id, criteria: [{ criterionId: f.criterion.id, targetRank: 1 }] },
+        "lead"
+      );
+      await f.frameworks.publishFramework(draft.id, { version: draft.version }, "lead");
+      const initial: CapabilityReviewDetail = await f.reviewerSubmitted(1, lower.competencyId);
+      const lead = await f.agent("lead");
+      const path = `/api/capability/reviews/${initial.id}`;
+      const saved = (
+        await lead
+          .put(`${path}/approver`)
+          .send({
+            version: initial.version,
+            answers: f.answers(2, "Actual above-target lead score"),
+          })
+          .expect(200)
+      ).body;
+      const completed = (
+        await lead
+          .post(`${path}/decision`)
+          .send({
+            version: saved.version,
+            decision,
+            reason:
+              decision === "reject"
+                ? "Qualification not awarded; retain observed criterion proficiency"
+                : "",
+            makePrimary: false,
+          })
+          .expect(200)
+      ).body;
+      expect(completed.approverAssessment.answers[0].rank).toBe(2);
+      expect(Boolean(completed.award)).toBe(decision === "approve");
+      await f.pool.query(
+        'UPDATE competency_assessments SET "submittedAt"=$1 WHERE "reviewId"=$2 AND phase=\'approver\'',
+        ["2024-06-01T12:00:00Z", initial.id]
+      );
+      const higher = await f.target();
+      const subject = await f.agent("subject");
+      const target = (
+        await subject
+          .post("/api/capability/targets")
+          .send({ competencyId: higher.competencyId, targetDate: null })
+          .expect(201)
+      ).body;
+      const pending: CapabilityReviewDetail = await f.reviewerSubmitted(1, higher.competencyId);
+      await f.pool.query(
+        'UPDATE competency_assessments SET "submittedAt"=$1 WHERE "reviewId"=$2 AND phase=\'reviewer\'',
+        ["2025-06-01T12:00:00Z", pending.id]
+      );
+      const me = (await subject.get("/api/capability/me").expect(200)).body;
+      expect(
+        me.targets.find((entry: { id: number }) => entry.id === target.id).gaps[0]
+      ).toMatchObject({
+        gap: { state: "at_or_above_target", targetRank: 2, rank: 2 },
+        reviewerObservation: {
+          phase: "approver",
+          rank: 2,
+          reviewId: initial.id,
+          reviewState: decision === "approve" ? "approved" : "rejected",
+        },
+      });
+    }
+  );
+
   it("retains the manager evidence basis for reviews approved before final lead scoring existed", async () => {
     const legacy: CapabilityReviewDetail = await f.reviewerSubmitted(1);
     await f.pool.query(
@@ -215,7 +285,8 @@ describe.skipIf(!url)("discipline lead final assessments on owned PostgreSQL and
       const me = (await subject.get("/api/capability/me").expect(200)).body;
       return me.targets.find((entry: { id: number }) => entry.id === target.id).gaps[0];
     };
-    expect((await gap()).reviewerObservation).toMatchObject({ phase: "reviewer", rank: 1 });
+    const baseline = (await gap()).reviewerObservation;
+    expect(baseline).toMatchObject({ rank: 1 });
     const draft = (
       await lead
         .put(`${path}/approver`)
@@ -225,7 +296,7 @@ describe.skipIf(!url)("discipline lead final assessments on owned PostgreSQL and
         })
         .expect(200)
     ).body as CapabilityReviewDetail;
-    expect((await gap()).reviewerObservation).toMatchObject({ phase: "reviewer", rank: 1 });
+    expect((await gap()).reviewerObservation).toEqual(baseline);
     await lead
       .post(`${path}/decision`)
       .send({

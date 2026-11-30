@@ -79,9 +79,7 @@ describe("ActionItemsTable - schedule (per-applicant) branch", () => {
       expect(wrapper.get("tbody").text()).toContain("REQ-1");
       expect(wrapper.get("tbody").text()).toContain("Engineer");
       expect(wrapper.get("tbody").text()).toContain("Technical interview");
-      expect(wrapper.get("a").attributes("href")).toBe(
-        id === "schedule-interviews" ? "/rar/9?applicantId=42" : "/rar/9"
-      );
+      expect(wrapper.get("a").attributes("href")).toBe("/rar/9?applicantId=42");
       wrapper.unmount();
     }
   );
@@ -381,8 +379,42 @@ describe("ActionItemsTable - offer-applicants branch", () => {
 
     expect(wrapper.text()).toContain("2 applicants at offer");
     const links = wrapper.findAll("a");
-    expect(links.map((a) => a.attributes("href"))).toEqual(["/rar/9", "/rar/10"]);
+    expect(links.map((a) => a.attributes("href"))).toEqual([
+      "/rar/9?applicantId=42",
+      "/rar/10?applicantId=43",
+    ]);
     expect(links[0]?.text()).toContain("Applicant board");
+  });
+
+  it("distinguishes offer applicants sharing the same RAR", () => {
+    const wrapper = mount(ActionItemsTable, {
+      props: {
+        action: offersAction,
+        loading: false,
+        errorMessage: null,
+        items: [
+          scheduleItem({ applicantId: 42, rarId: 9, workflowStateName: "Offer" }),
+          scheduleItem({
+            applicantId: 43,
+            rarId: 9,
+            firstName: "Ada",
+            lastName: "Lovelace",
+            workflowStateName: "Offer",
+          }),
+        ] as
+          HomeActionApplicantItem[] | HomeActionInterviewItem[] | HomeActionScheduleItem[] | null,
+      },
+      global: {
+        plugins: [router],
+        stubs: {
+          ...STUBS,
+          "v-btn": { props: ["to"], template: '<a :href="to"><slot /></a>' },
+        },
+      },
+    });
+
+    const hrefs = wrapper.findAll("a").map((a) => a.attributes("href"));
+    expect(hrefs).toEqual(["/rar/9?applicantId=42", "/rar/9?applicantId=43"]);
   });
 });
 

@@ -209,7 +209,6 @@ const candidateActionLabel = computed(() =>
 );
 
 function candidateRowLink(item: HomeActionScheduleItem): string {
-  if (props.action.id === "offer-applicants") return `/rar/${item.rarId}`;
   return `/rar/${item.rarId}?applicantId=${item.applicantId}`;
 }
 

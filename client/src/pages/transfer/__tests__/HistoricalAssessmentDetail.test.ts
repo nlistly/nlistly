@@ -125,6 +125,40 @@ afterEach(() => {
 });
 
 describe("private historical assessment detail", () => {
+  it("shows pinned assessor evidence outside the qualification without inventing a framework target", async () => {
+    const record = structuredClone(detail);
+    record.sourceRows.push({
+      row: 4,
+      area: "Projects",
+      code: "PM3_3",
+      title: "Project objectives",
+      selfScore: "0",
+      evidence: "",
+      assessorScore: "1",
+      notes: "Lead example",
+      mappedCriterion: {
+        criterionId: 42,
+        criterionRevision: 1,
+        code: "PM3_3",
+        name: "Project objectives",
+        description: "Pinned project scope",
+        anchors: [],
+      },
+    });
+    record.selfAnswers.push({ criterionId: 42, rank: null, narrative: "", links: [] });
+    record.assessorAnswers.push({ criterionId: 42, rank: 2, narrative: "Lead example", links: [] });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response(record))
+    );
+    const { wrapper } = await setup();
+    expect(wrapper.get('[data-test="assessor-42"]').text()).toContain("Practising");
+    expect(wrapper.get('[data-test="self-42"]').text()).toContain("Not assessed");
+    expect(wrapper.text()).toContain("Outside qualification expectations");
+    expect(record.framework.criteria.some((criterion) => criterion.criterionId === 42)).toBe(false);
+    wrapper.unmount();
+  });
+
   it.each(["success", "error"])(
     "ignores stale detail %s after navigation and clears the previous private record immediately",
     async (completion) => {

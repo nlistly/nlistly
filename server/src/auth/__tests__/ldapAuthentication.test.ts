@@ -7,7 +7,7 @@ import LdapAuth from "ldapauth-fork";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../http/app.js";
 import type { LdapProfile } from "../authorization.js";
-import { createLdapAuthenticate } from "../ldapAuthentication.js";
+import { CancellableLdapStrategy, createLdapAuthenticate } from "../ldapAuthentication.js";
 
 vi.mock("dotenv", () => ({ default: { config: () => ({}) } }));
 vi.mock("../../db/index.js", () => ({ db: undefined, checkDatabase: async () => false }));
@@ -104,7 +104,6 @@ function fixture(
     LDAP_URL: "ldap://synthetic.invalid:389",
     LDAP_BASE_DN: "dc=synthetic,dc=invalid",
     LDAP_AUTHORIZED_GROUP: "users",
-    LDAP_ADMIN_GROUP: "admins",
     LDAP_SEARCH_FILTER: "(uid={{username}})",
   }))
     vi.stubEnv(key, value);
@@ -136,6 +135,17 @@ function fixture(
     return socket;
   }) as typeof net.connect);
   let clientCount = 0;
+  const searchedRequests = new WeakSet<Request>();
+  let adminSearch = false;
+  const originalStrategyAuthenticate = CancellableLdapStrategy.prototype.authenticate;
+  vi.spyOn(CancellableLdapStrategy.prototype, "authenticate").mockImplementation(function (
+    this: CancellableLdapStrategy,
+    request
+  ) {
+    adminSearch = searchedRequests.has(request);
+    searchedRequests.add(request);
+    originalStrategyAuthenticate.call(this, request);
+  });
   const completions: Array<(error: Error | string | null, user?: LdapProfile) => void> = [];
   const originalAuthenticate = LdapAuth.prototype.authenticate;
   vi.spyOn(LdapAuth.prototype, "authenticate").mockImplementation(function (
@@ -186,7 +196,7 @@ function fixture(
       });
       Client.prototype._sendSocket.call(client, message, [0], new EventEmitter(), done);
       const { callback: handle } = tracker.fetch(message.messageId);
-      const admin = !searchOptions.filter.includes("(|");
+      const admin = adminSearch;
       searches.push({ admin, handle, id: message.messageId });
       if (mode === "silent-primary") return;
       if (admin && mode === "admin-unavailable") {

@@ -69,6 +69,185 @@ const skills: CapabilitySkillsCatalogue = {
   ],
 };
 describe("My development", () => {
+  it.each([
+    ["removed", 999, "interest", 200, 1, true],
+    ["already a skill", 501, "skill", 200, 1, true],
+    ["archived item", 501, "interest", 203, 1, true],
+    ["archived category", 501, "interest", 204, 1, true],
+    ["another employee", 501, "interest", 200, 2, false],
+  ] as const)(
+    "refuses a %s interest handoff",
+    async (_label, id, relationship, itemId, employeeId, canEdit) => {
+      const { wrapper, router, fetchMock } = await mountPage(MyDevelopment, {
+        path: "/capability/development?developInterest=501&keep=yes#actions",
+        fetch: (url) => {
+          if (url === "/api/capability/catalogue") return response(catalogue);
+          if (url === "/api/capability/me") return response(development);
+          if (url === "/api/capability/skills/catalogue") return response(skills);
+          if (url === "/api/capability/skills/profiles/1")
+            return response({ employeeId, canEdit, entries: [{ id, itemId, relationship }] });
+          throw new Error(`Unexpected API: ${url}`);
+        },
+      });
+      expect(router.currentRoute.value.fullPath).toBe("/capability/development?keep=yes#actions");
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+      expect(wrapper.text()).toContain("This development interest is unavailable");
+      expect(writes(fetchMock)).toEqual([]);
+    }
+  );
+  it.each(["0501", "1e2", "501&developInterest=502"])(
+    "refuses malformed interest identity %s",
+    async (raw) => {
+      const { wrapper, fetchMock } = await mountPage(MyDevelopment, {
+        path: `/capability/development?developInterest=${raw}`,
+      });
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+      expect(wrapper.text()).toContain("This development interest is unavailable");
+      expect(fetchMock.mock.calls.some(([url]) => url.includes("/skills/"))).toBe(false);
+      expect(writes(fetchMock)).toEqual([]);
+    }
+  );
+  it.each(["identity", "route"])(
+    "ignores a late interest read after a %s change",
+    async (change) => {
+      let finishProfile!: (value: Response) => void;
+      let employeeId = 1;
+      const { wrapper, router, capability, fetchMock } = await mountPage(MyDevelopment, {
+        path: "/capability/development?developInterest=501",
+        fetch: (url) => {
+          if (url === "/api/capability/catalogue") return response(catalogue);
+          if (url === "/api/capability/me") return response({ ...development, employeeId });
+          if (url === "/api/capability/skills/catalogue") return response(skills);
+          if (url === "/api/capability/skills/profiles/1")
+            return new Promise<Response>((resolve) => {
+              finishProfile = resolve;
+            });
+          throw new Error(`Unexpected API: ${url}`);
+        },
+      });
+      if (change === "identity") {
+        employeeId = 2;
+        capability.context.value = { ...capability.context.value!, employeeId };
+      } else await router.push("/capability/me");
+      await flushPromises();
+      finishProfile(
+        response({
+          employeeId: 1,
+          canEdit: true,
+          entries: [{ id: 501, itemId: 200, relationship: "interest" }],
+        })
+      );
+      await flushPromises();
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+      expect(writes(fetchMock)).toEqual([]);
+    }
+  );
+  it.each([false, true])(
+    "does not replace a manual draft with a late interest handoff (cancelled: %s)",
+    async (cancelled) => {
+      let finishProfile!: (value: Response) => void;
+      const { wrapper, router, fetchMock } = await mountPage(MyDevelopment, {
+        path: "/capability/development?developInterest=501&keep=yes#actions",
+        fetch: (url) => {
+          if (url === "/api/capability/catalogue") return response(catalogue);
+          if (url === "/api/capability/me") return response(development);
+          if (url === "/api/capability/skills/catalogue") return response(skills);
+          if (url === "/api/capability/skills/profiles/1")
+            return new Promise<Response>((resolve) => {
+              finishProfile = resolve;
+            });
+          throw new Error(`Unexpected API: ${url}`);
+        },
+      });
+      expect(router.currentRoute.value.fullPath).toBe("/capability/development?keep=yes#actions");
+      await press(wrapper, "Add action");
+      await wrapper.get('[aria-label="Action title"]').setValue("Keep my manual action");
+      if (cancelled) await press(wrapper, "Cancel");
+      finishProfile(
+        response({
+          employeeId: 1,
+          canEdit: true,
+          entries: [{ id: 501, itemId: 200, relationship: "interest" }],
+        })
+      );
+      await flushPromises();
+      if (cancelled) expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+      else
+        expect(wrapper.get('[aria-label="Action title"]').element).toHaveProperty(
+          "value",
+          "Keep my manual action"
+        );
+      expect(wrapper.find('[aria-label="Skill to develop"]').exists()).toBe(false);
+      expect(writes(fetchMock)).toEqual([]);
+    }
+  );
+  it.each(["below_target", "not_assessed"] as const)(
+    "plans an action directly from a %s criterion without writing until Save",
+    async (state) => {
+      const own = copy(development);
+      own.targets = [60, 61].map((id) => ({
+        id,
+        employeeId: 1,
+        competencyId: 10,
+        state: id === 60 ? "active" : "archived",
+        targetDate: null,
+        version: 1,
+        expectations: {
+          state: "configured",
+          framework: { id: 40, revision: 1, snapshot: framework, publishedAt: "2026-11-01" },
+        },
+        gaps: framework.criteria.map((criterion) => ({
+          criterionId: criterion.criterionId,
+          gap:
+            state === "not_assessed"
+              ? { state, targetRank: 2, rank: null }
+              : { state, targetRank: 2, rank: 1 },
+          reviewerObservation: null,
+          selfObservation: null,
+        })),
+      }));
+      const { wrapper, fetchMock } = await mountPage(MyDevelopment, {
+        fetch: (url, init) => {
+          if (url === "/api/capability/catalogue") return response(catalogue);
+          if (url === "/api/capability/me") return response(own);
+          if (url === "/api/capability/actions" && init?.method === "POST")
+            return response({
+              ...JSON.parse(String(init.body)),
+              id: 70,
+              state: "planned",
+              version: 1,
+            });
+          throw new Error(`Unexpected API: ${url}`);
+        },
+      });
+      expect(wrapper.findAll("button").filter((b) => b.text() === "Plan an action")).toHaveLength(
+        framework.criteria.length
+      );
+      await press(wrapper, "Plan an action");
+      expect(wrapper.get('[aria-label="Action target"]').element).toHaveProperty("value", "1");
+      expect(wrapper.get('[aria-label="Action criterion"]').element).toHaveProperty("value", "1");
+      expect(writes(fetchMock)).toEqual([]);
+      await wrapper.get('[aria-label="Action title"]').setValue("Practise with a mentor");
+      wrapper
+        .findComponent({ name: "VDateInput" })
+        .vm.$emit("update:modelValue", new Date(2027, 0, 15));
+      await press(wrapper, "Save");
+      expect(writes(fetchMock)).toEqual([
+        {
+          url: "/api/capability/actions",
+          method: "POST",
+          body: {
+            title: "Practise with a mentor",
+            description: "",
+            dueDate: "2027-01-15",
+            careerTargetId: 60,
+            criterionId: framework.criteria[0]!.criterionId,
+            reviewId: null,
+          },
+        },
+      ]);
+    }
+  );
   it("defers catalogue labels for closed skill actions until the status filter reveals them", async () => {
     const own = copy(development);
     own.actions.push({
@@ -362,9 +541,7 @@ describe("My development", () => {
       "Coaching · Software",
       "Robotics · Software",
     ]);
-    expect(wrapper.get('[role="dialog"]').text()).toContain("self-reported");
-    expect(wrapper.get('[role="dialog"]').text()).toContain("does not add it to your profile");
-    expect(wrapper.get('[to="/capability/skills"]').text()).toBe("Request a catalogue addition");
+    expect(writes(fetchMock)).toEqual([]);
     await picker.setValue("0");
     await wrapper.get('[aria-label="Action title"]').setValue("Learn TypeScript");
     await press(wrapper, "Save");
@@ -387,6 +564,10 @@ describe("My development", () => {
     expect(
       fetchMock.mock.calls.filter(([url]) => url === "/api/capability/skills/catalogue")
     ).toHaveLength(1);
+    expect(own.actions[0]).toMatchObject({ employeeId: 1, skillItemId: 200, state: "planned" });
+    expect(
+      fetchMock.mock.calls.some(([url]) => url.startsWith("/api/capability/skills/profiles/"))
+    ).toBe(false);
     expect(own.activeAwards).toEqual([]);
   });
   it("lists all three unassessed gap criteria when none has a current assessed rank", async () => {

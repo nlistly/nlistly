@@ -27,6 +27,15 @@
           Current: {{ levelLabel(row.rank) }} · Target:
           {{ levelLabel(row.criterion.targetRank) }}
         </span>
+        <v-btn
+          v-if="canPlan && row.eligible"
+          size="small"
+          variant="text"
+          color="primary"
+          :disabled="disabled"
+          @click="emit('plan', row.criterion.criterionId)">
+          Plan an action
+        </v-btn>
       </div>
       <v-range-slider
         v-if="!row.met && row.rank !== null"
@@ -72,7 +81,13 @@
 import { computed, ref } from "vue";
 import type { FrameworkSnapshot, CapabilityPersonalGap } from "@nlistly/shared";
 import { criterionLabel } from "@nlistly/shared";
-const props = defineProps<{ snapshot: FrameworkSnapshot; gaps: CapabilityPersonalGap[] }>();
+const props = defineProps<{
+  snapshot: FrameworkSnapshot;
+  gaps: CapabilityPersonalGap[];
+  canPlan?: boolean;
+  disabled?: boolean;
+}>();
+const emit = defineEmits<{ plan: [criterionId: number] }>();
 const showMet = ref(false);
 const rows = computed(() =>
   props.snapshot.criteria.map((criterion) => {
@@ -83,7 +98,12 @@ const rows = computed(() =>
       props.snapshot.levels.some((level) => level.rank === gap.rank)
         ? gap.rank
         : null;
-    return { criterion, rank, met: rank !== null && rank >= criterion.targetRank };
+    return {
+      criterion,
+      rank,
+      met: rank !== null && rank >= criterion.targetRank,
+      eligible: gap?.state === "below_target" || gap?.state === "not_assessed",
+    };
   })
 );
 const maxRank = computed(() => Math.max(1, ...props.snapshot.levels.map((level) => level.rank)));

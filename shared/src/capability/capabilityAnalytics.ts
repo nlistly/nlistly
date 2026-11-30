@@ -6,6 +6,7 @@ import type {
   FrameworkSnapshot,
   ReviewState,
 } from "./capability.js";
+import type { HistoricalCriterionSnapshot } from "../transfer/historicalCapability.js";
 
 export type CapabilityBenchmarkInput = {
   frameworkVersionId: number | null;
@@ -56,7 +57,7 @@ export type AnalyticsHistoricalObservationCandidate = {
   phase: AssessmentPhase;
   confirmed: boolean;
   revoked: boolean;
-  snapshot: FrameworkSnapshot;
+  snapshot: Omit<FrameworkSnapshot, "criteria"> & { criteria: HistoricalCriterionSnapshot[] };
   answers: Array<{ criterionId: number; rank: number | null }>;
 };
 export type AnalyticsEvidenceCandidate =
@@ -132,7 +133,7 @@ export function selectAnalyticsObservation(
     const source = c.snapshot.criteria.find((s) => s.criterionId === criterion.criterionId);
     const answers = c.answers.filter((a) => a.criterionId === criterion.criterionId);
     const rank = answers[0]?.rank;
-    const anchors = (value: CriterionSnapshot) =>
+    const anchors = (value: Pick<CriterionSnapshot, "anchors">) =>
       [...value.anchors].sort((a, b) => a.rank - b.rank);
     return (
       source !== undefined &&

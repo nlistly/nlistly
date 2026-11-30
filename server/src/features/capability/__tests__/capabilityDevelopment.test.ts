@@ -481,8 +481,8 @@ describe.skipIf(!url)("capability development on real PostgreSQL and authenticat
       .expect(200);
     projected = await targetFromMe();
     expect(projected.gaps[0]).toMatchObject({
-      gap: { state: "at_or_above_target", rank: 2 },
-      reviewerObservation: { reviewId: recent.id, reviewState: "withdrawn" },
+      gap: { state: "below_target", rank: 1 },
+      reviewerObservation: { phase: "approver", reviewId: old.id, reviewState: "rejected" },
     });
     await f.pool.query(
       "UPDATE competency_assessments SET answers=$1 WHERE \"reviewId\"=$2 AND phase='reviewer'",

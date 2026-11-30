@@ -220,6 +220,16 @@
               <td>{{ item.categoryName }}</td>
               <td v-if="ownProfile">
                 <v-btn
+                  v-if="section.relationship === 'interest' && item.available"
+                  size="small"
+                  variant="text"
+                  color="primary"
+                  :aria-label="`Develop ${item.name}`"
+                  :disabled="!current || busy"
+                  @click="developInterest(item.id)">
+                  Develop this
+                </v-btn>
+                <v-btn
                   size="small"
                   variant="text"
                   :aria-label="`Remove ${item.name}`"
@@ -361,7 +371,7 @@ import {
   type CapabilitySkillsProfile,
 } from "@nlistly/shared";
 import { capabilityError } from "@/composables/capability/useCapability";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import LoadingIndicator from "@/components/common/LoadingIndicator.vue";
 import NoticeMessage from "@/components/common/NoticeMessage.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
@@ -375,6 +385,7 @@ import {
 } from "@/lib/capability/capabilitySkills";
 
 const route = useRoute();
+const router = useRouter();
 const reportingTree = computed(() => route.path === "/capability/team/skills");
 const { current, actorKey, employeeId } = useSkillsAccess();
 const formActor = ref("");
@@ -399,6 +410,17 @@ const selectedEmployeeId = ref<number | null>(null);
 const ownProfile = computed(
   () => profile.value?.employeeId === employeeId.value && profile.value?.canEdit === true
 );
+function developInterest(entryId: number) {
+  if (!current.value || busy.value || !ownProfile.value || reportingTree.value) return;
+  const entry = profile.value?.entries.find(
+    (entry) => entry.id === entryId && entry.relationship === "interest"
+  );
+  if (!entry || !activeItems.value.some((item) => item.id === entry.itemId)) return;
+  void router.push({
+    path: "/capability/development",
+    query: { developInterest: String(entryId) },
+  });
+}
 const peopleRelationship = ref<CapabilitySkillRelationship | "all">("all");
 const filterCategories = ref(0);
 const filterSkills = ref(0);

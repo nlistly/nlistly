@@ -84,6 +84,15 @@
                 @open="openScoreDialog(applicant)"
                 @dragstart="startDragging(applicant)"
                 @dragend="endDragging" />
+              <v-btn
+                class="mt-2"
+                color="primary"
+                size="small"
+                :disabled="!canMoveToOffer(applicant)"
+                :loading="movingId === applicant.id"
+                @click="moveToOffer(applicant)">
+                Select for offer
+              </v-btn>
             </div>
           </div>
         </v-card-text>
@@ -101,7 +110,7 @@
         </div>
         <v-card-text class="pa-3 flex-grow-1">
           <div class="slot-hint text-body-small text-medium-emphasis">
-            One applicant per slot. Dropping a card here moves them to the Offer state.
+            One applicant per slot. Select for offer or drop a card here to move them to Offer.
           </div>
           <div class="slot-list d-flex flex-column">
             <div
@@ -288,7 +297,7 @@ import type {
   RoundScoreBreakdown,
   WorkflowOptions,
 } from "@nlistly/shared";
-import { FINAL_ASSESSMENT_STATE, OFFER_STATE } from "@nlistly/shared";
+import { FINAL_ASSESSMENT_STATE, HIRED_STATE, OFFER_STATE } from "@nlistly/shared";
 import PageHeader from "@/components/common/PageHeader.vue";
 import NoticeMessage from "@/components/common/NoticeMessage.vue";
 import LoadingIndicator from "@/components/common/LoadingIndicator.vue";
@@ -297,9 +306,11 @@ import RequisitionIdentifier from "@/components/recruitment/RequisitionIdentifie
 import { initials, stageHex } from "@/lib/recruitment/applicantDisplay";
 import { questionPoints } from "@/lib/recruitment/interviewScoring";
 import { useDisplay } from "@/composables/common/useDisplay";
+import { useCurrentUser } from "@/composables/platform/useCurrentUser";
 
 const router = useRouter();
 const route = useRoute();
+const { can } = useCurrentUser();
 const rarId = Number(route.params.rarId);
 
 const isLoading = ref(true);
@@ -453,8 +464,29 @@ function endDragging() {
 
 type Slot = { index: number; applicant: ApplicantWithScores | null };
 
+const hasOfferCapacity = computed(
+  () =>
+    applicants.value.filter(
+      (applicant) =>
+        applicant.workflowStateName === OFFER_STATE || applicant.workflowStateName === HIRED_STATE
+    ).length < (selectedRar.value?.quantity ?? 0)
+);
+
+function canMoveToOffer(applicant: ApplicantWithScores) {
+  return (
+    can("manage:applicants") &&
+    movingId.value === null &&
+    offerStateId.value !== null &&
+    hasOfferCapacity.value &&
+    finalAssessmentApplicants.value.some((row) => row.id === applicant.id)
+  );
+}
+
 function onSlotDragOver(slot: Slot) {
-  dropSlotIndex.value = slot.applicant === null && draggedApplicant.value ? slot.index : null;
+  dropSlotIndex.value =
+    slot.applicant === null && draggedApplicant.value && canMoveToOffer(draggedApplicant.value)
+      ? slot.index
+      : null;
 }
 
 function onSlotDragLeave(slot: Slot) {
@@ -469,7 +501,7 @@ function onSlotDrop(slot: Slot) {
 }
 
 async function moveToOffer(applicant: ApplicantWithScores) {
-  if (movingId.value !== null || offerStateId.value === null) return;
+  if (!canMoveToOffer(applicant)) return;
   movingId.value = applicant.id;
   moveError.value = "";
   successMessage.value = "";

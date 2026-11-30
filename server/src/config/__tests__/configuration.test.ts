@@ -294,7 +294,6 @@ registerHooks({ resolve(specifier, context, nextResolve) {
             TMPDIR: snapshot,
             ...valid,
             PORT: String(port),
-            SERVE_CLIENT: "false",
             PUSH_ENABLED: "true",
             PUSH_APP_URL: "synthetic-private-invalid-url",
           },

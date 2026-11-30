@@ -13,12 +13,14 @@ import type {
   HomeActionItemsResponse,
   HomeActionScheduleItem,
   SecurityRole,
+  AdminHomeCounts,
 } from "@nlistly/shared";
-import { OFFER_STATE, roleOrder, capabilityHomeActions } from "@nlistly/shared";
+import { OFFER_STATE, roleOrder, capabilityHomeActions, adminHomeActions } from "@nlistly/shared";
 import {
   createCapabilityHomeReader,
   type CapabilityHomeReader,
 } from "../capability/capabilityHomeActions.js";
+import { createAdminHomeReader, type AdminHomeReader } from "../settings/adminHomeActions.js";
 import {
   interviews,
   interviewTypes,
@@ -549,10 +551,12 @@ function toInterviewItem(
 export function createHomeActionStore(
   counters?: HomeActionCounters,
   mineCounters?: (employeeId: number) => HomeActionCounters,
-  capabilityReader?: CapabilityHomeReader
+  capabilityReader?: CapabilityHomeReader,
+  adminReader?: AdminHomeReader
 ): HomeActionStore {
   const visibleCounters = counters ?? createSqlCounters();
   const readCapability = capabilityReader ?? (counters ? undefined : createCapabilityHomeReader());
+  const readAdmin = adminReader ?? (counters ? undefined : createAdminHomeReader());
   const itemReaders = createSqlItemReaders();
   function canSee(role: SecurityRole | null, minRole: SecurityRole): boolean {
     const roleRank = roleOrder.indexOf(role as SecurityRole);
@@ -670,6 +674,21 @@ export function createHomeActionStore(
               minRole: "user",
             });
         }
+      }
+      if (role === "admin" && readAdmin) {
+        const counts = await readAdmin(employeeId);
+        if (counts)
+          for (const key of Object.keys(adminHomeActions) as Array<keyof AdminHomeCounts>) {
+            const definition = adminHomeActions[key];
+            if (counts[key] > 0)
+              actions.push({
+                id: definition.id,
+                label: definition.label,
+                icon: definition.icon,
+                count: counts[key],
+                minRole: "admin",
+              });
+          }
       }
       return { role: role ?? "none", actions };
     },

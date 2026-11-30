@@ -57,16 +57,16 @@
         </p>
       </v-card-text>
     </v-card>
-    <v-card
-      v-for="criterion in record.framework.criteria"
-      :key="criterion.criterionId"
-      class="mb-6">
+    <v-card v-for="criterion in criteria" :key="criterion.criterionId" class="mb-6">
       <template #title>{{ criterionLabel(criterion) }}</template>
       <v-card-text>
         <p class="historical-narrative mb-3">{{ criterion.description }}</p>
         <p class="text-body-small text-medium-emphasis mb-3">
-          Pinned criterion revision {{ criterion.criterionRevision }} · framework target
-          {{ levelName(criterion.targetRank) }} (target, not an observed score)
+          Pinned criterion revision {{ criterion.criterionRevision }} ·
+          <template v-if="criterion.targetRank !== null">
+            framework target {{ levelName(criterion.targetRank) }} (target, not an observed score)
+          </template>
+          <template v-else>Outside qualification expectations</template>
         </p>
         <v-row>
           <v-col cols="12" sm="6" :data-test="`self-${criterion.criterionId}`">
@@ -109,7 +109,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import type { HistoricalAssessmentDetail } from "@nlistly/shared";
 import { criterionLabel } from "@nlistly/shared";
@@ -118,6 +118,19 @@ import NoticeMessage from "@/components/common/NoticeMessage.vue";
 
 const route = useRoute();
 const record = ref<HistoricalAssessmentDetail | null>(null);
+const criteria = computed(() => {
+  if (!record.value) return [];
+  const pinned = record.value.framework.criteria;
+  return [
+    ...pinned,
+    ...record.value.sourceRows.flatMap((row) =>
+      row.mappedCriterion &&
+      !pinned.some((criterion) => criterion.criterionId === row.mappedCriterion!.criterionId)
+        ? [{ ...row.mappedCriterion, targetRank: null }]
+        : []
+    ),
+  ];
+});
 const error = ref("");
 const loading = ref(false);
 let alive = true;

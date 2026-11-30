@@ -10,6 +10,11 @@ export type OrgIndex = {
 export type OrgView = { focusId: number | null; collapsed: ReadonlySet<number> };
 export type OrgRect = { x: number; y: number; width: number; height: number };
 export type OrgLine = { text: string; kind: "name" | "detail" };
+export type OrgTextMetrics = {
+  fontFamily: string;
+  letterSpacing: number;
+  measure: (text: string, kind: "name" | "detail" | "team") => number;
+};
 export type OrgNode = OrgRect & {
   id: number;
   label: string;
@@ -34,10 +39,10 @@ export type OrgLayout = {
   height: number;
 };
 
-const CARD_WIDTH = 248;
-const PADDING = 12;
-const GAP = 20;
-const COLUMN = 360;
+const CARD_WIDTH = 216;
+const PADDING = 8;
+const GAP = 12;
+const COLUMN = 272;
 
 function glyphWidth(char: string): number {
   if (/\p{Mark}/u.test(char)) return 0;
@@ -45,107 +50,112 @@ function glyphWidth(char: string): number {
   return /[A-Z]/u.test(char) ? 10 : 8;
 }
 
-function wrapText(text: string, width = CARD_WIDTH - PADDING * 2): string[] {
+function wrapText(
+  text: string,
+  width = CARD_WIDTH - PADDING * 2,
+  measure = (value: string) => Array.from(value).reduce((sum, char) => sum + glyphWidth(char), 0)
+): string[] {
   const lines: string[] = [];
   let line = "";
-  let used = 0;
   for (const word of text.trim().split(/\s+/u).filter(Boolean)) {
-    const chars = Array.from(word);
-    const wordWidth = chars.reduce((sum, char) => sum + glyphWidth(char), 0);
-    if (line && used + glyphWidth(" ") + wordWidth <= width) {
+    if (line && measure(`${line} ${word}`) <= width) {
       line += ` ${word}`;
-      used += glyphWidth(" ") + wordWidth;
       continue;
     }
     if (line) {
       lines.push(line);
       line = "";
-      used = 0;
     }
-    for (const char of chars) {
-      const advance = glyphWidth(char);
-      if (line && used + advance > width) {
+    for (const char of Array.from(word)) {
+      if (line && measure(line + char) > width) {
         lines.push(line);
         line = "";
-        used = 0;
       }
       line += char;
-      used += advance;
     }
   }
   if (line) lines.push(line);
   return lines.length ? lines : ["-"];
 }
 
-/** Compound sibling boxes are decorative containers, never reporting vertices.
- * Left-to-right placement gives every real edge a person endpoint and keeps
- * descendants outside the team container. Both passes are iterative O(n).
+/** Compound boxes include same-team reporting chains and same-manager peers.
+ * Each reporting level gets its own column with reports stacked vertically;
+ * other-team branches start beyond the containing box.
+ * Both sizing and placement are iterative, including for very deep trees.
  */
-export function layoutOrg(index: OrgIndex, view: OrgView): OrgLayout {
+export function layoutOrg(index: OrgIndex, view: OrgView, textMetrics?: OrgTextMetrics): OrgLayout {
   const people = visiblePeople(index, view);
-  const visible = new Set(people.map((p) => p.id));
+  const wrap = (text: string, kind: "name" | "detail" | "team") =>
+    wrapText(
+      text,
+      CARD_WIDTH - PADDING * 2,
+      textMetrics ? (value) => textMetrics.measure(value, kind) : undefined
+    );
   const nodesById = new Map<number, OrgNode>();
   const heights = new Map<number, number>();
   type Spec = {
     ids: number[];
+    roots: number[];
     key: string;
     teamId: number | null;
     managerId: number | null;
     labelLines: string[];
     headerHeight: number;
     height: number;
+    width: number;
   };
-  function specsFor(ids: number[]): Spec[] {
-    const specs = new Map<string, Spec>();
-    for (const id of ids) {
-      const p = index.byId.get(id)!;
-      const key =
-        p.teamId === null
-          ? `person:${id}`
-          : `team:${p.teamId}:manager:${p.lineManagerId ?? "root"}`;
-      let spec = specs.get(key);
-      if (!spec) {
-        const labelLines = p.teamId === null ? [] : wrapText(p.teamName || `Team #${p.teamId}`);
-        spec = {
-          ids: [],
-          key,
-          teamId: p.teamId,
-          managerId: p.lineManagerId,
-          labelLines,
-          headerHeight: labelLines.length ? labelLines.length * 18 + PADDING * 2 : 0,
-          height: 0,
-        };
-        specs.set(key, spec);
-      }
-      spec.ids.push(id);
-    }
-    for (const spec of specs.values()) {
-      spec.height =
-        spec.ids.reduce((sum, id) => sum + heights.get(id)!, 0) +
-        GAP * (spec.ids.length - 1) +
-        spec.headerHeight +
-        (spec.teamId === null ? 0 : PADDING);
-    }
-    return [...specs.values()];
-  }
+  type Branch = { id: number } | { spec: Spec };
+  const branches = new Map<number, Branch[]>();
+  const localDepth = new Map<number, number>();
+  const specsByKey = new Map<string, Spec>();
+  const specByPerson = new Map<number, Spec>();
   const childSpecs = new Map<number, Spec[]>();
+  const rootSpecs: Spec[] = [];
   const forestHeight = (specs: Spec[]) =>
     specs.reduce((sum, spec) => sum + spec.height, 0) + Math.max(0, specs.length - 1) * GAP;
-  for (let i = people.length - 1; i >= 0; i--) {
-    const p = people[i]!;
+  for (const p of people) {
+    const parent = p.lineManagerId === null ? undefined : specByPerson.get(p.lineManagerId);
+    const key =
+      p.teamId === null
+        ? `person:${p.id}`
+        : parent?.teamId === p.teamId
+          ? parent.key
+          : `team:${p.teamId}:manager:${p.lineManagerId ?? "root"}`;
+    let spec = specsByKey.get(key);
+    if (!spec) {
+      const labelLines = p.teamId === null ? [] : wrap(p.teamName || `Team #${p.teamId}`, "team");
+      spec = {
+        ids: [],
+        roots: [],
+        key,
+        teamId: p.teamId,
+        managerId: p.lineManagerId,
+        labelLines,
+        headerHeight: labelLines.length ? labelLines.length * 16 + PADDING * 2 : 0,
+        height: 0,
+        width: CARD_WIDTH + PADDING * 2 + 44,
+      };
+      specsByKey.set(key, spec);
+      if (parent) {
+        const siblings = childSpecs.get(p.lineManagerId!) ?? [];
+        siblings.push(spec);
+        childSpecs.set(p.lineManagerId!, siblings);
+      } else rootSpecs.push(spec);
+    }
+    spec.ids.push(p.id);
+    specByPerson.set(p.id, spec);
+    const depth = parent === spec ? localDepth.get(p.lineManagerId!)! + 1 : 0;
+    localDepth.set(p.id, depth);
+    if (parent !== spec) spec.roots.push(p.id);
+    spec.width = Math.max(spec.width, depth * COLUMN + CARD_WIDTH + PADDING * 2 + 44);
     const label = `${p.firstName} ${p.lastName}`.trim();
-    const lines: OrgLine[] = wrapText(label).map((text) => ({ text, kind: "name" }));
-    for (const detail of [
-      p.namecode,
-      p.title || "No title",
-      p.orgUnitName,
-      p.disabled ? "Inactive" : null,
-    ]) {
+    const lines: OrgLine[] = wrap(label, "name").map((text) => ({ text, kind: "name" }));
+    for (const detail of [p.namecode, p.title || "No title", p.disabled ? "Inactive" : null]) {
       if (detail)
-        lines.push(...wrapText(detail).map((text) => ({ text, kind: "detail" as const })));
+        lines.push(...wrap(detail, "detail").map((text) => ({ text, kind: "detail" as const })));
     }
     const childCount = index.children.get(p.id)?.length ?? 0;
-    const height = lines.length * 18 + PADDING * 2 + (childCount ? 24 : 0);
+    const height = lines.length * 16 + PADDING * 2 + (childCount ? 28 : 0);
     nodesById.set(p.id, {
       id: p.id,
       label,
@@ -158,22 +168,54 @@ export function layoutOrg(index: OrgIndex, view: OrgView): OrgLayout {
       width: CARD_WIDTH,
       height,
     });
-    const specs = specsFor((index.children.get(p.id) ?? []).filter((id) => visible.has(id)));
-    childSpecs.set(p.id, specs);
-    heights.set(p.id, Math.max(height, forestHeight(specs)));
   }
-  const roots = people
-    .filter((p) => p.lineManagerId === null || !visible.has(p.lineManagerId))
-    .map((p) => p.id);
-  const rootSpecs = specsFor(roots);
+  for (const p of people) {
+    const seen = new Set<Spec>();
+    const children: Branch[] = [];
+    for (const id of index.children.get(p.id) ?? []) {
+      const spec = specByPerson.get(id);
+      if (!spec) continue;
+      if (spec === specByPerson.get(p.id)) children.push({ id });
+      else if (!seen.has(spec)) {
+        children.push({ spec });
+        seen.add(spec);
+      }
+    }
+    branches.set(p.id, children);
+  }
+  const branchHeight = (branch: Branch) =>
+    "id" in branch ? heights.get(branch.id)! : branch.spec.height;
+  const childrenHeight = (id: number) => {
+    const children = branches.get(id)!;
+    return (
+      children.reduce((sum, branch) => sum + branchHeight(branch), 0) +
+      Math.max(0, children.length - 1) * GAP
+    );
+  };
+  // A compound can gain a later sibling after its first descendant was visited.
+  // Size the actual compound forest postorder, not map insertion order.
+  const ordered: Spec[] = [...rootSpecs];
+  for (let i = 0; i < ordered.length; i++)
+    for (const id of ordered[i]!.ids) ordered.push(...(childSpecs.get(id) ?? []));
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const spec = ordered[i]!;
+    for (let j = spec.ids.length - 1; j >= 0; j--) {
+      const id = spec.ids[j]!;
+      heights.set(id, Math.max(nodesById.get(id)!.height, childrenHeight(id)));
+    }
+    spec.height =
+      spec.roots.reduce((sum, id) => sum + heights.get(id)!, 0) +
+      GAP * (spec.roots.length - 1) +
+      spec.headerHeight +
+      (spec.teamId === null ? 0 : PADDING);
+  }
   const groups: OrgGroup[] = [];
-  const queue = [{ specs: rootSpecs, depth: 0, y: GAP }];
+  const queue = [{ specs: rootSpecs, x: GAP, y: GAP }];
   let maxX = 0;
   for (let q = 0; q < queue.length; q++) {
-    const { specs, depth, y } = queue[q]!;
+    const { specs, x, y } = queue[q]!;
     let top = y;
     for (const spec of specs) {
-      const x = GAP + depth * COLUMN;
       if (spec.teamId !== null)
         groups.push({
           key: spec.key,
@@ -184,23 +226,27 @@ export function layoutOrg(index: OrgIndex, view: OrgView): OrgLayout {
           headerHeight: spec.headerHeight,
           x,
           y: top,
-          width: CARD_WIDTH + PADDING * 2,
+          width: spec.width,
           height: spec.height,
         });
       let memberTop = top + spec.headerHeight;
-      for (const id of spec.ids) {
-        const node = nodesById.get(id)!;
-        node.x = x + PADDING;
-        node.y = memberTop + (heights.get(id)! - node.height) / 2;
-        maxX = Math.max(maxX, x + CARD_WIDTH + PADDING * 2);
-        const children = childSpecs.get(id)!;
-        if (children.length)
-          queue.push({
-            specs: children,
-            depth: depth + 1,
-            y: memberTop + (heights.get(id)! - forestHeight(children)) / 2,
-          });
+      const members: { id: number; y: number }[] = [];
+      for (const id of spec.roots) {
+        members.push({ id, y: memberTop });
         memberTop += heights.get(id)! + GAP;
+      }
+      maxX = Math.max(maxX, x + spec.width);
+      for (let m = 0; m < members.length; m++) {
+        const { id, y: memberY } = members[m]!;
+        const node = nodesById.get(id)!;
+        node.x = x + PADDING + localDepth.get(id)! * COLUMN;
+        node.y = memberY + (heights.get(id)! - node.height) / 2;
+        let childTop = memberY + (heights.get(id)! - childrenHeight(id)) / 2;
+        for (const branch of branches.get(id)!) {
+          if ("id" in branch) members.push({ id: branch.id, y: childTop });
+          else queue.push({ specs: [branch.spec], x: x + spec.width + 44, y: childTop });
+          childTop += branchHeight(branch) + GAP;
+        }
       }
       top += spec.height + GAP;
     }
@@ -211,11 +257,12 @@ export function layoutOrg(index: OrgIndex, view: OrgView): OrgLayout {
     if (!source) return [];
     const target = nodesById.get(p.id)!;
     const start = source.x + source.width;
+
     return [
       {
         source: source.id,
         target: target.id,
-        path: `M ${start} ${source.y + source.height / 2} H ${start + 44} V ${target.y + target.height / 2} H ${target.x}`,
+        path: `M ${start} ${source.y + source.height / 2} H ${start + 32} V ${target.y + target.height / 2} H ${target.x}`,
       },
     ];
   });
@@ -305,6 +352,7 @@ export type OrgExportOptions = {
   revision: number;
   generatedAt: string;
   palette?: Partial<OrgPalette>;
+  textMetrics?: OrgTextMetrics;
 };
 const DEFAULT_PALETTE: OrgPalette = {
   background: "#f5f6f8",
@@ -338,7 +386,7 @@ export function exportOrgSvg(index: OrgIndex, options: OrgExportOptions): string
     options.scope === "full-branch"
       ? { focusId: options.selectedId, collapsed: new Set<number>() }
       : options.view;
-  const layout = layoutOrg(index, view);
+  const layout = layoutOrg(index, view, options.textMetrics);
   const palette = { ...DEFAULT_PALETTE };
   for (const key of Object.keys(palette) as (keyof OrgPalette)[]) {
     const candidate = options.palette?.[key]?.trim();
@@ -346,37 +394,12 @@ export function exportOrgSvg(index: OrgIndex, options: OrgExportOptions): string
     if (candidate && /^(?:#[\da-f]{3,8}|rgba?\([\d.,%\s]+\))$/i.test(candidate))
       palette[key] = candidate;
   }
-  const selected = options.selectedId === null ? undefined : index.byId.get(options.selectedId);
-  const scopePerson = view.focusId === null ? undefined : index.byId.get(view.focusId);
   const title = options.scope === "expanded" ? "Current expanded view" : "Full selected branch";
-  const width = Math.max(800, layout.width);
-  const captions = [
-    "Org - " + title,
-    `Scope: ${scopePerson ? `${scopePerson.firstName} ${scopePerson.lastName}` : "Company"} · ${layout.nodes.length} employees`,
-    `Revision ${options.revision} · ${options.generatedAt}`,
-    ...(selected
-      ? [
-          `Selected path: ${orgPath(index, selected.id)
-            .map((id) => {
-              const p = index.byId.get(id)!;
-              return `${p.firstName} ${p.lastName}`;
-            })
-            .join(" → ")}`,
-        ]
-      : []),
-    "Team boxes group colleagues with the same team and manager; lines connect actual employees.",
-  ].flatMap((text) => wrapText(text, width - 40));
-  const headerHeight = captions.length * 20 + 28;
   const parts = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${layout.height + headerHeight}" viewBox="0 0 ${width} ${layout.height + headerHeight}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}">`,
     `<title>${xml("Org - " + title)}</title><desc>${xml(`${layout.nodes.length} employees. Revision ${options.revision}. ${options.generatedAt}`)}</desc>`,
     `<rect width="100%" height="100%" fill="${palette.background}"/>`,
-    `<g font-family="sans-serif" font-size="12" fill="${palette.text}">`,
-    ...captions.map(
-      (text, i) =>
-        `<text x="20" y="${24 + i * 20}"${i === 0 ? ' font-size="16" font-weight="700"' : ""}>${xml(text)}</text>`
-    ),
-    `<g transform="translate(0 ${headerHeight})">`,
+    `<g font-family="${xml(options.textMetrics?.fontFamily ?? "sans-serif")}" letter-spacing="${Number.isFinite(options.textMetrics?.letterSpacing) ? options.textMetrics!.letterSpacing : 0}" font-size="12" fill="${palette.text}">`,
   ];
   for (const group of layout.groups) {
     parts.push(
@@ -384,7 +407,7 @@ export function exportOrgSvg(index: OrgIndex, options: OrgExportOptions): string
     );
     group.labelLines.forEach((text, i) =>
       parts.push(
-        `<text x="${group.x + 12}" y="${group.y + 24 + i * 18}" font-weight="700" fill="${palette.text}">${xml(text)}</text>`
+        `<text x="${group.x + 8}" y="${group.y + 20 + i * 16}" font-weight="700" fill="${palette.text}">${xml(text)}</text>`
       )
     );
     parts.push("</g>");
@@ -401,16 +424,16 @@ export function exportOrgSvg(index: OrgIndex, options: OrgExportOptions): string
     );
     node.lines.forEach((line, i) =>
       parts.push(
-        `<text x="${node.x + 12}" y="${node.y + 24 + i * 18}" fill="${palette.text}"${line.kind === "name" ? ' font-size="14" font-weight="700"' : ""}>${xml(line.text)}</text>`
+        `<text x="${node.x + 8}" y="${node.y + 20 + i * 16}" fill="${palette.text}"${line.kind === "name" ? ' font-size="14" font-weight="700"' : ""}>${xml(line.text)}</text>`
       )
     );
     if (node.childCount)
       parts.push(
-        `<text x="${node.x + 12}" y="${node.y + node.height - 12}" fill="${palette.text}">${node.collapsed ? "Collapsed" : "Expanded"} · ${node.childCount} direct reports</text>`
+        `<text x="${node.x + 8}" y="${node.y + node.height - 12}" font-size="11" fill="${palette.text}">${node.collapsed ? "Collapsed" : "Expanded"} · ${node.childCount} direct reports</text>`
       );
     parts.push("</g>");
   }
-  parts.push("</g></g></svg>");
+  parts.push("</g></svg>");
   return parts.join("\n");
 }
 

@@ -66,6 +66,7 @@
             </v-chip>
           </td>
           <td>
+            <v-btn variant="text" size="small" @click="preview = item">View pathway</v-btn>
             <v-btn
               :disabled="busy"
               v-if="current && ownLoaded && !hasActive(item.id)"
@@ -125,6 +126,40 @@
       </article>
     </v-card-text>
   </v-card>
+
+  <v-dialog
+    :model-value="preview !== null"
+    :aria-label="`${preview?.name} role pathway`"
+    max-width="760"
+    class="capability-dialog"
+    scrollable
+    @update:model-value="preview = null">
+    <v-card v-if="preview">
+      <v-card-title class="text-wrap">{{ preview.name }} · Role pathway</v-card-title>
+      <v-card-text>
+        <p>{{ preview.title }}</p>
+        <p>
+          Exact required qualification: {{ preview.requiredQualification.name }} ·
+          {{ preview.requiredQualification.disciplineName }}
+        </p>
+        <p>
+          Own exact recognition:
+          {{ preview.readiness.state === "recognised" ? "Recognised" : "Not recorded" }}
+        </p>
+        <p v-if="preview.expectations.state === 'not_configured'">Expectations not configured</p>
+        <template v-else>
+          <p>Published expectations · Revision {{ preview.expectations.framework.revision }}</p>
+          <expectation-criteria :snapshot="preview.expectations.framework.snapshot" />
+        </template>
+      </v-card-text>
+      <v-card-actions class="px-4 pb-4 flex-wrap">
+        <v-btn @click="preview = null">Close pathway</v-btn>
+        <v-btn :disabled="!current" @click="planQualification">
+          Add qualification as my target
+        </v-btn>
+      </v-card-actions>
+    </v-card>
+  </v-dialog>
 
   <v-dialog
     :model-value="withdrawItem !== null"
@@ -216,6 +251,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import type { CapabilityMobilityInterest, CapabilityMobilityRole } from "@nlistly/shared";
 import {
   capabilityRequest,
@@ -225,8 +261,20 @@ import {
 import LoadingIndicator from "@/components/common/LoadingIndicator.vue";
 import NoticeMessage from "@/components/common/NoticeMessage.vue";
 import CapabilityStatus from "@/components/capability/CapabilityStatus.vue";
+import ExpectationCriteria from "@/components/capability/ExpectationCriteria.vue";
 import { capabilityDate, capabilityStateLabel } from "@/lib/capability/capabilityDisplay";
 const roles = ref<CapabilityMobilityRole[]>([]);
+const router = useRouter();
+const route = useRoute();
+const preview = ref<CapabilityMobilityRole | null>(null);
+function planQualification() {
+  if (!current.value || !preview.value) return;
+  void router.push({
+    path: "/capability/development",
+    query: { developQualification: String(preview.value.requiredQualification.id) },
+  });
+  preview.value = null;
+}
 const search = ref<string | null>("");
 const discipline = ref(0);
 const qualification = ref(0);
@@ -272,6 +320,12 @@ const loading = ref(false);
 const error = ref("");
 const capability = useCapability();
 const current = computed(() => capability?.contextCurrent.value === true);
+watch(
+  [() => route.fullPath, () => capability?.context.value?.employeeId, () => current.value],
+  () => {
+    preview.value = null;
+  }
+);
 const own = ref<CapabilityMobilityInterest[]>([]);
 const ownLoaded = ref(false);
 const selected = ref<CapabilityMobilityRole | null>(null);
@@ -438,6 +492,7 @@ const visible = computed(() =>
 async function load() {
   const request = ++generation;
   ownLoaded.value = false;
+  roles.value = [];
   if (!current.value) return;
   loading.value = true;
   error.value = "";
@@ -452,7 +507,7 @@ async function load() {
     if (request === generation) loading.value = false;
   }
 }
-watch(current, load, { immediate: true });
+watch([current, () => capability?.context.value?.employeeId], load, { immediate: true });
 onBeforeUnmount(() => {
   generation++;
 });

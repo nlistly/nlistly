@@ -75,7 +75,12 @@ const STUBS = {
     template:
       '<input class="v-text-field-stub" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
   },
-  "v-select": { name: "SelectStub", template: '<div class="v-select-stub"></div>' },
+  "v-select": {
+    name: "SelectStub",
+    props: ["items", "modelValue", "disabled"],
+    emits: ["update:modelValue"],
+    template: '<div class="v-select-stub"></div>',
+  },
   "v-autocomplete": {
     name: "AutocompleteStub",
     props: ["modelValue", "items"],
@@ -185,6 +190,11 @@ function makeWorkflowOptions(): WorkflowOptions {
       { id: 14, name: "Offer", sortOrder: 5, section: "active" },
       { id: 15, name: "Hired", sortOrder: 6, section: "active" },
       { id: 17, name: "Rejected - Screened", sortOrder: 8, section: "rejected" },
+      { id: 18, name: "Final assessment", sortOrder: 9, section: "active" },
+      { id: 19, name: "Rejected - Technical interview", sortOrder: 10, section: "rejected" },
+      { id: 20, name: "Rejected - Soft-skills interview", sortOrder: 11, section: "rejected" },
+      { id: 21, name: "Rejected - Final assessment", sortOrder: 12, section: "rejected" },
+      { id: 22, name: "Rejected - Offer", sortOrder: 13, section: "rejected" },
     ],
   };
 }
@@ -751,6 +761,181 @@ describe("ApplicantBoard review entry", () => {
     const btn = wrapper.findAll("button").find((button) => button.text() === "Interview Notes")!;
     expect(btn.attributes("disabled")).toBeDefined();
   });
+});
+
+describe("ApplicantBoard non-drag actions", () => {
+  it("blocks overlapping pointer and drag moves until the first request settles", async () => {
+    const { wrapper, fetchMock } = await mountBoard({
+      rarId: "3",
+      applicantId: "42",
+      desktop: true,
+      applicants: [makeApplicant({ workflowStateId: 10, workflowStateName: "New" })],
+    });
+    let complete!: (response: Awaited<ReturnType<typeof jsonResponse>>) => void;
+    fetchMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        })
+    );
+    const move = wrapper
+      .findAllComponents({ name: "SelectStub" })
+      .find((node) => node.attributes("label") === "Move to…")!;
+    move.vm.$emit("update:modelValue", 11);
+    await flushPromises();
+    expect(move.props("disabled")).toBe(true);
+    move.vm.$emit("update:modelValue", 12);
+    await wrapper.get(".new-strip .applicant-card").trigger("dragstart");
+    await wrapper.get('[aria-label="Screened column, 0 applicants"]').trigger("drop");
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+    complete(await jsonResponse({ error: "Move refused." }, false, 409));
+    await flushPromises();
+    expect(move.props("disabled")).toBe(false);
+    expect(wrapper.get(".drawer-panel").text()).toContain("Move refused.");
+  });
+  const destinations: Record<string, string[]> = {
+    New: ["Screened", "Technical interview", "Rejected - Screened"],
+    Screened: ["New", "Technical interview", "Rejected - Screened"],
+    "Rejected - Screened": ["New", "Screened"],
+  };
+  const states = makeWorkflowOptions().states;
+  it.each(states)("offers exactly the permitted destinations from $name", async (source) => {
+    const { wrapper, fetchMock } = await mountBoard({
+      rarId: "3",
+      applicantId: "42",
+      applicants: [makeApplicant({ workflowStateId: source.id, workflowStateName: source.name })],
+    });
+    const move = wrapper
+      .findAllComponents({ name: "SelectStub" })
+      .find((node) => node.attributes("label") === "Move to…");
+    expect(move).toBeDefined();
+    expect(move!.props("items")).toEqual(
+      states.filter((state) => (destinations[source.name] ?? []).includes(state.name))
+    );
+    // Even a stale or forged selection must not bypass the workflow policy.
+    for (const target of states.filter(
+      (state) => !(destinations[source.name] ?? []).includes(state.name)
+    )) {
+      move!.vm.$emit("update:modelValue", target.id);
+      await flushPromises();
+    }
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it.each(["pointer", "drag"])("uses the same mutation and refresh for %s", async (method) => {
+    const original = makeApplicant({ workflowStateId: 10, workflowStateName: "New" });
+    const { wrapper, fetchMock } = await mountBoard({
+      rarId: "3",
+      applicantId: "42",
+      desktop: true,
+      applicants: [original],
+    });
+    fetchMock.mockImplementation((url, init) => {
+      if (init?.method === "PATCH") {
+        original.workflowStateId = 11;
+        original.workflowStateName = "Screened";
+        return jsonResponse(original);
+      }
+      if (url === "/api/rars/3/applicants") return jsonResponse([original]);
+      if (url === "/api/rars") return jsonResponse([makeRar()]);
+      if (url === "/api/workflow-options") return jsonResponse(makeWorkflowOptions());
+      if (url === "/api/rar-options")
+        return jsonResponse({ roles: [], locations: [], statuses: [] });
+      return jsonResponse([]);
+    });
+    if (method === "pointer") {
+      wrapper
+        .findAllComponents({ name: "SelectStub" })
+        .find((node) => node.attributes("label") === "Move to…")!
+        .vm.$emit("update:modelValue", 11);
+    } else {
+      await wrapper.get(".new-strip .applicant-card").trigger("dragstart");
+      await wrapper.get('[aria-label="Screened column, 0 applicants"]').trigger("drop");
+    }
+    await flushPromises();
+    const patches = fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH");
+    expect(patches).toHaveLength(1);
+    expect(patches[0]![0]).toBe("/api/applicants/42/workflow-state");
+    expect(JSON.parse(String(patches[0]![1]!.body))).toEqual({ workflowStateId: 11 });
+    expect(wrapper.get(".drawer-header .stage-pill").text()).toBe("Screened");
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/applicants/42/history")).toBe(true);
+  });
+
+  it.each(["pointer", "drag"])(
+    "preserves the applicant and reports a %s move failure",
+    async (method) => {
+      const { wrapper, fetchMock } = await mountBoard({
+        rarId: "3",
+        applicantId: "42",
+        desktop: true,
+        applicants: [makeApplicant({ workflowStateId: 10, workflowStateName: "New" })],
+      });
+      fetchMock.mockImplementation(() => jsonResponse({ error: "Move refused." }, false, 403));
+      if (method === "pointer") {
+        wrapper
+          .findAllComponents({ name: "SelectStub" })
+          .find((node) => node.attributes("label") === "Move to…")!
+          .vm.$emit("update:modelValue", 11);
+      } else {
+        await wrapper.get(".new-strip .applicant-card").trigger("dragstart");
+        await wrapper.get('[aria-label="Screened column, 0 applicants"]').trigger("drop");
+      }
+      await flushPromises();
+      expect(wrapper.get(".drawer-panel").text()).toContain("Move refused.");
+      expect(wrapper.get(".drawer-header .stage-pill").text()).toBe("New");
+    }
+  );
+
+  it("fails closed for both move methods without applicant permission", async () => {
+    const { wrapper, fetchMock } = await mountBoard({
+      rarId: "3",
+      applicantId: "42",
+      desktop: true,
+      role: "user",
+      applicants: [makeApplicant({ workflowStateId: 10, workflowStateName: "New" })],
+    });
+    const move = wrapper
+      .findAllComponents({ name: "SelectStub" })
+      .find((node) => node.attributes("label") === "Move to…")!;
+    expect(move.props("disabled")).toBe(true);
+    expect(move.props("items")).toEqual([]);
+    move.vm.$emit("update:modelValue", 11);
+    await wrapper.get(".new-strip .applicant-card").trigger("dragstart");
+    await wrapper.get('[aria-label="Screened column, 0 applicants"]').trigger("drop");
+    await flushPromises();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toEqual([]);
+  });
+
+  it.each([false, true])(
+    "opens the existing create form with RAR context, desktop=%s",
+    async (desktop) => {
+      const { wrapper, router, fetchMock } = await mountBoard({
+        rarId: "3",
+        applicants: [],
+        desktop,
+        context: "mine",
+      });
+      const add = wrapper.findAll("button").find((button) => button.text() === "Add applicant");
+      expect(add).toBeDefined();
+      await add!.trigger("click");
+      await flushPromises();
+      expect(wrapper.findAll('[data-test="applicant-form"]')).toHaveLength(1);
+      expect(fetchMock.mock.calls.some(([url]) => url === "/api/applicant-profiles")).toBe(true);
+      expect(router.currentRoute.value.params.rarId).toBe("3");
+      expect(router.currentRoute.value.query.context).toBe("mine");
+    }
+  );
+
+  it.each([false, true])(
+    "does not expose create without permission, desktop=%s",
+    async (desktop) => {
+      const { wrapper } = await mountBoard({ rarId: "3", applicants: [], desktop, role: "user" });
+      expect(wrapper.findAll("button").some((button) => button.text() === "Add applicant")).toBe(
+        false
+      );
+    }
+  );
 });
 
 describe("ApplicantBoard drag transitions", () => {

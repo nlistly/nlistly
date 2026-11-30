@@ -37,15 +37,9 @@ export function createBootstrapDiagnosticsApp(
       configuration,
     })
   );
-  const clientDir =
-    environment.SERVE_CLIENT === "false"
-      ? undefined
-      : resolve(
-          environment.CLIENT_DIST_DIR ??
-            fileURLToPath(new URL("../../../client/dist", import.meta.url))
-        );
-  if (clientDir && existsSync(clientDir)) {
-    // Only the operator-selected trusted build output is served; its absolute
+  const clientDir = fileURLToPath(new URL("../../../client/dist", import.meta.url));
+  if (existsSync(clientDir)) {
+    // Only the bundled trusted build output is served; its absolute
     // parent path may contain a dot-directory.
     app.use(express.static(clientDir, { dotfiles: "allow" }));
     app.get(/^(?!\/api(?:\/|$)).*/i, (_request, response) =>

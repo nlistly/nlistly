@@ -38,7 +38,7 @@ describe("installation with an actual owned LDAP listener", () => {
         lastName: "Administrator",
         email: "networkadmin@example.invalid",
       });
-      expect(directory.observations).toEqual({ serviceBinds: 2, userBinds: 1, searches: 2 });
+      expect(directory.observations).toEqual({ serviceBinds: 2, userBinds: 2, searches: 2 });
       expect(installation.complete).not.toHaveBeenCalled();
       const invalid = await post("ldap")
         .set("X-Installation-CSRF", csrfToken)

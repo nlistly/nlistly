@@ -95,13 +95,11 @@ describe("configurePassport", () => {
     }
     expect(deserialize({ version: 1, profile, provider: "ldap" })).toEqual(profile);
   });
-  it("allows the default strategy's LDAP search to match either the authorized or admin group", () => {
+  it("restricts both LDAP searches to the authorized group", () => {
     const previousAuthorizedGroup = process.env.LDAP_AUTHORIZED_GROUP;
-    const previousAdminGroup = process.env.LDAP_ADMIN_GROUP;
     const previousBaseDn = process.env.LDAP_BASE_DN;
     const previousGroupBaseDn = process.env.LDAP_GROUP_BASE_DN;
     process.env.LDAP_AUTHORIZED_GROUP = "nlistly-users";
-    process.env.LDAP_ADMIN_GROUP = "nlistly-admins";
     process.env.LDAP_BASE_DN = "dc=example,dc=com";
     process.env.LDAP_GROUP_BASE_DN = "ou=groups,dc=example,dc=com";
     try {
@@ -111,15 +109,13 @@ describe("configurePassport", () => {
       )._strategies;
       const defaultFilter = strategies.ldapauth.options.server.searchFilter;
       const adminFilter = strategies.ldapadmin.options.server.searchFilter;
-      expect(defaultFilter).toContain("(memberOf=cn=nlistly-users,ou=groups,dc=example,dc=com)");
-      expect(defaultFilter).toContain("(memberOf=cn=nlistly-admins,ou=groups,dc=example,dc=com)");
-      expect(adminFilter).toContain("(memberOf=cn=nlistly-admins,ou=groups,dc=example,dc=com)");
-      expect(adminFilter).not.toContain("nlistly-users,ou=groups");
+      expect(defaultFilter).toBe(
+        "(&(uid={{username}})(memberOf=cn=nlistly-users,ou=groups,dc=example,dc=com))"
+      );
+      expect(adminFilter).toBe(defaultFilter);
     } finally {
       if (previousAuthorizedGroup === undefined) delete process.env.LDAP_AUTHORIZED_GROUP;
       else process.env.LDAP_AUTHORIZED_GROUP = previousAuthorizedGroup;
-      if (previousAdminGroup === undefined) delete process.env.LDAP_ADMIN_GROUP;
-      else process.env.LDAP_ADMIN_GROUP = previousAdminGroup;
       if (previousBaseDn === undefined) delete process.env.LDAP_BASE_DN;
       else process.env.LDAP_BASE_DN = previousBaseDn;
       if (previousGroupBaseDn === undefined) delete process.env.LDAP_GROUP_BASE_DN;

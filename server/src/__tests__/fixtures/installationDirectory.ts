@@ -67,7 +67,6 @@ export async function createInstallationDirectory() {
       LDAP_SEARCH_FILTER: "(uid={{username}})",
       LDAP_GROUP_BASE_DN: `ou=groups,${base}`,
       LDAP_AUTHORIZED_GROUP: "nlistly-users",
-      LDAP_ADMIN_GROUP: "directory-admins",
       LDAP_BIND_DN: serviceDn,
       LDAP_BIND_CREDENTIALS: servicePassword,
     },

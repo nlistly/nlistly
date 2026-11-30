@@ -59,6 +59,130 @@ async function answer(wrapper: Awaited<ReturnType<typeof open>>["wrapper"]) {
     .setValue("My unsaved evidence");
 }
 describe("Review detail", () => {
+  it("cycles incomplete criteria using validation and preserves unsaved answers without writes", async () => {
+    const server = copy(detail);
+    const criterion = server.framework.snapshot.criteria[0]!;
+    server.framework.snapshot.criteria.push(
+      { ...criterion, criterionId: 31, code: "DESIGN", name: "Design" },
+      { ...criterion, criterionId: 32, code: "TEST", name: "Testing" },
+      { ...criterion, criterionId: 33, code: "SAFETY", name: "Safety" }
+    );
+    server.selfAssessment = {
+      ...submittedReview().reviewerAssessment!,
+      phase: "self",
+      authorEmployeeId: 1,
+      submittedAt: null,
+      answers: [
+        {
+          criterionId: 33,
+          rank: 2,
+          narrative: "Safety evidence",
+          links: ["https://example.test", "javascript:invalid"],
+        },
+        { criterionId: 30, rank: 1, narrative: "Delivery evidence", links: [] },
+        { criterionId: 32, rank: 1, narrative: "   ", links: [] },
+        { criterionId: 31, rank: null, narrative: "Design evidence", links: [] },
+      ],
+    };
+    const { wrapper, fetchMock } = await open((url) =>
+      response(url.endsWith("/actions") ? [] : server)
+    );
+    document.body.append(wrapper.element);
+    const design = wrapper.get('[aria-label="Self proficiency for DESIGN: Design"]');
+    // Vuetify renders a noninteractive backing input before the slider thumb.
+    const backingInput = document.createElement("input");
+    backingInput.tabIndex = -1;
+    backingInput.style.display = "none";
+    design.element.before(backingInput);
+    const narrative = wrapper.get('[aria-label="Self narrative for TEST: Testing"]');
+    const reference = wrapper.get('[aria-label="Self reference link 2 for SAFETY: Safety"]');
+    vi.spyOn(
+      wrapper.get('[data-test="assessment-progress"]').element,
+      "getBoundingClientRect"
+    ).mockReturnValue({ height: 160 } as DOMRect);
+    const scroll = vi.fn();
+    Object.defineProperty(design.element, "scrollIntoView", { value: scroll, configurable: true });
+    await wrapper
+      .get('[aria-label="Self narrative for DELIVERY: Delivery"]')
+      .setValue("Keep unsaved delivery evidence");
+    expect(wrapper.get('[data-test="assessment-progress"]').text()).toContain(
+      "1 of 4 criteria ready"
+    );
+    await press(wrapper, "Next incomplete criterion");
+    expect(document.activeElement).toBe(design.element);
+    expect((design.element as HTMLElement).style.scrollMarginTop).toBe("176px");
+    expect(scroll).toHaveBeenCalledWith({ block: "start", inline: "nearest", behavior: "instant" });
+    await press(wrapper, "Next incomplete criterion");
+    expect(document.activeElement).toBe(narrative.element);
+    await press(wrapper, "Next incomplete criterion");
+    expect(document.activeElement).toBe(reference.element);
+    await press(wrapper, "Next incomplete criterion");
+    expect(document.activeElement).toBe(design.element);
+    await design.setValue("1");
+    await press(wrapper, "Next incomplete criterion");
+    expect(document.activeElement).toBe(narrative.element);
+    await narrative.setValue("Unsaved testing evidence");
+    await press(wrapper, "Next incomplete criterion");
+    expect(document.activeElement).toBe(reference.element);
+    await reference.setValue("https://example.test/safety");
+    expect(wrapper.get('[data-test="assessment-progress"]').text()).toContain(
+      "4 of 4 criteria ready"
+    );
+    expect(
+      wrapper
+        .findAll("button")
+        .find((button) => button.text() === "Next incomplete criterion")
+        ?.attributes()
+    ).toHaveProperty("disabled");
+    expect(
+      wrapper.get('[aria-label="Self narrative for DELIVERY: Delivery"]').element
+    ).toHaveProperty("value", "Keep unsaved delivery evidence");
+    expect(wrapper.text()).toContain("Unsaved changes");
+    expect(writes(fetchMock)).toEqual([]);
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it.each(["reviewer", "approver"] as const)(
+    "focuses only the editable %s assessment and guards stale context",
+    async (phase) => {
+      const server = submittedReview();
+      if (phase === "reviewer") {
+        server.state = "self_submitted";
+        server.selfAssessment = {
+          ...server.reviewerAssessment!,
+          phase: "self",
+          authorEmployeeId: 1,
+        };
+        server.reviewerAssessment = null;
+      }
+      const { wrapper, capability, fetchMock } = await mountPage(ReviewDetail, {
+        path: "/capability/reviews/50",
+        routes,
+        actor: {
+          ...context,
+          employeeId: phase === "reviewer" ? 2 : 3,
+          disciplineIds: phase === "approver" ? [5] : [],
+        },
+        fetch: (url) => response(url.endsWith("/actions") ? [] : server),
+      });
+      document.body.append(wrapper.element);
+      const input = wrapper.get(
+        `[aria-label="${phase === "reviewer" ? "Reviewer" : "Lead"} proficiency for DELIVERY: Delivery"]`
+      );
+      await press(wrapper, "Next incomplete criterion");
+      expect(document.activeElement).toBe(input.element);
+      capability.error.value = "Context unavailable";
+      await flushPromises();
+      const button = wrapper
+        .findAll("button")
+        .find((button) => button.text() === "Next incomplete criterion")!;
+      expect(button.attributes()).toHaveProperty("disabled");
+      expect(writes(fetchMock)).toEqual([]);
+      wrapper.unmount();
+    }
+  );
+
   it("collapses the employee self-assessment by default while the reviewer completes their own ratings", async () => {
     const server = {
       ...copy(detail),
@@ -300,6 +424,12 @@ describe("Review detail", () => {
     await answer(wrapper);
     await press(wrapper, "Save draft");
     expect(wrapper.get("fieldset.assessment-fields").attributes()).toHaveProperty("disabled");
+    expect(
+      wrapper
+        .findAll("button")
+        .find((button) => button.text() === "Next incomplete criterion")
+        ?.attributes()
+    ).toHaveProperty("disabled");
     finish?.(response({ error: "Save unavailable" }, 503));
     await flushPromises();
     expect(wrapper.get("fieldset.assessment-fields").attributes()).not.toHaveProperty("disabled");

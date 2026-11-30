@@ -22,6 +22,35 @@ export function defaultHistoricalColumns(): HistoricalColumns {
 const comparableCode = (code: string) =>
   /^[A-Za-z0-9_-]{1,50}$/.test(code) ? code.toLowerCase() : code;
 
+export function historicalCriterionChoices(
+  framework: FrameworkSnapshot,
+  criteria: HistoricalImportContext["criteria"]
+) {
+  const pinned = new Set(framework.criteria.map((criterion) => criterion.criterionId));
+  return [
+    ...framework.criteria.map((criterion) => ({
+      criterionId: criterion.criterionId,
+      code: criterion.code,
+      name: criterion.name,
+      outside: false,
+    })),
+    ...criteria
+      .filter(
+        (criterion) =>
+          !pinned.has(criterion.id) &&
+          criterion.disciplineId === framework.disciplineId &&
+          criterion.scaleVersionId === framework.scaleVersionId &&
+          !criterion.archivedAt
+      )
+      .map((criterion) => ({
+        criterionId: criterion.id,
+        code: criterion.code,
+        name: criterion.name,
+        outside: true,
+      })),
+  ];
+}
+
 /** Suggestions are not confirmation; immutable framework membership is authoritative. */
 export function suggestHistoricalMapping(
   rows: HistoricalSourceRow[],
@@ -40,7 +69,8 @@ export function suggestHistoricalMapping(
     excludedCodes: [...(previous?.excludedCodes ?? profile?.excludedCodes ?? [])],
   };
   const warnings: string[] = [];
-  const allowed = new Set(framework.criteria.map((criterion) => criterion.criterionId));
+  const choices = historicalCriterionChoices(framework, criteria);
+  const allowed = new Set(choices.map((criterion) => criterion.criterionId));
   const catalogue = criteria.filter(
     (criterion) => criterion.disciplineId === framework.disciplineId
   );
@@ -60,7 +90,7 @@ export function suggestHistoricalMapping(
     const exact = matches.filter((criterion) => criterion.code === row.code);
     const codes = exact.length ? exact : matches;
     const caseConflict = !exact.length && codes.length > 0 && (sourceCounts.get(key) ?? 0) > 1;
-    const titles = framework.criteria.filter((criterion) => criterion.name === row.title);
+    const titles = choices.filter((criterion) => criterion.name === row.title);
     const suggested =
       codes.length === 1 && !caseConflict
         ? codes[0]!.id
@@ -74,14 +104,16 @@ export function suggestHistoricalMapping(
     mapping.criteria[row.code] = id;
     if (id === null) {
       if (saved !== null) {
-        warnings.push(`${row.code}: saved criterion is not in the pinned framework.`);
+        warnings.push(
+          `${row.code}: saved criterion is not compatible with the selected discipline and scale.`
+        );
       } else if (caseConflict) {
         warnings.push(
           `${row.code}: multiple included source codes differ only by case. Map the intended row or exclude the duplicate.`
         );
       } else if (!codes.length && catalogueCodes.has(key)) {
         warnings.push(
-          `${row.code}: this code is in the catalogue but not in the selected framework revision.`
+          `${row.code}: this code is in the catalogue but not compatible with the selected discipline and scale.`
         );
       } else {
         warnings.push(
@@ -90,7 +122,7 @@ export function suggestHistoricalMapping(
       }
     } else if (
       codes.length === 1 &&
-      framework.criteria.find((criterion) => criterion.criterionId === id)?.name !== row.title
+      choices.find((criterion) => criterion.criterionId === id)?.name !== row.title
     ) {
       warnings.push(
         `${row.code}: source title differs from the pinned criterion; review this mapping.`

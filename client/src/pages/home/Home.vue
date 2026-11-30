@@ -80,19 +80,19 @@
                 {{ selectedAction.label }}
               </h3>
               <v-card-text>
-                <template v-if="selectedCapabilityAction">
+                <template v-if="selectedSummaryAction">
                   <v-card
-                    v-if="selectedCapabilityAction.queues.length"
+                    v-if="selectedSummaryAction.queues.length"
                     variant="outlined"
                     class="mb-8">
                     <template #title>
                       <span class="text-wrap">
-                        {{ selectedCapabilityAction.count }} awaiting your action
+                        {{ selectedSummaryAction.count }} awaiting your action
                       </span>
                     </template>
                     <v-data-table
-                      :headers="capabilityHeaders"
-                      :items="selectedCapabilityAction.queues"
+                      :headers="summaryHeaders"
+                      :items="selectedSummaryAction.queues"
                       item-value="id"
                       :items-per-page="10"
                       class="elevation-1">
@@ -106,7 +106,7 @@
                               color="primary"
                               variant="tonal"
                               prepend-icon="mdi-arrow-right"
-                              :to="capabilityHomeDestination(item.id)"
+                              :to="summaryDestination(item.id)"
                               role="link"
                               :aria-label="`${item.label}: ${item.count} awaiting your action`">
                               Open
@@ -155,7 +155,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useCurrentUser } from "@/composables/platform/useCurrentUser";
 import { useHomeActions } from "@/composables/home/useHomeActions";
-import { capabilityHomeActions, capabilityHomeDestination } from "@nlistly/shared";
+import {
+  capabilityHomeActions,
+  capabilityHomeDestination,
+  adminHomeActions,
+  adminHomeDestination,
+} from "@nlistly/shared";
 import type {
   HomeAction,
   HomeActionApplicantItem,
@@ -185,7 +190,7 @@ const {
 let generation = 0;
 
 const selectedActionId = ref<string | null>(null);
-const capabilityHeaders = [
+const summaryHeaders = [
   { title: "Queue", key: "label" },
   { title: "Awaiting", key: "count" },
   { title: "Action", key: "action", sortable: false, fixed: "end" as const },
@@ -234,14 +239,35 @@ const capabilityActions = computed(() =>
     };
   })
 );
+const administrationActions = computed(() => {
+  if (user.value?.role !== "admin") return [];
+  const queues = actions.value.filter(
+    (action) => action.count > 0 && adminHomeDestination(action.id)
+  );
+  return [
+    {
+      id: "admin-submissions",
+      label: "Pending submissions",
+      icon: "mdi-inbox-arrow-down-outline",
+      minRole: "admin" as const,
+      count: queues.reduce((total, action) => total + action.count, 0),
+      queues,
+    },
+  ];
+});
 const actionGroups = computed<{ label: string; actions: HomeAction[] }[]>(() => {
-  const recruitment = actions.value.filter((action) => !capabilityHomeDestination(action.id));
+  const recruitment = actions.value.filter(
+    (action) => !capabilityHomeDestination(action.id) && !adminHomeDestination(action.id)
+  );
   return [
     ...(recruitment.length ? [{ label: "Recruitment", actions: recruitment }] : []),
     {
       label: "Capability",
       actions: capabilityActions.value,
     },
+    ...(administrationActions.value.length
+      ? [{ label: "Administration", actions: administrationActions.value }]
+      : []),
   ];
 });
 const navigationActions = computed(() => actionGroups.value.flatMap((group) => group.actions));
@@ -251,6 +277,17 @@ const selectedAction = computed(() =>
 const selectedCapabilityAction = computed(() =>
   capabilityActions.value.find((action) => action.id === selectedActionId.value)
 );
+const selectedSummaryAction = computed(
+  () =>
+    selectedCapabilityAction.value ??
+    administrationActions.value.find((action) => action.id === selectedActionId.value)
+);
+function summaryDestination(id: string): string | undefined {
+  return (
+    capabilityHomeDestination(id) ??
+    (user.value?.role === "admin" ? adminHomeDestination(id) : undefined)
+  );
+}
 
 // Only the selected recruitment queue is read; switching preserves its cache.
 const items = ref<
@@ -291,7 +328,7 @@ async function loadItems(id: string): Promise<void> {
 
 function selectAction(id: string): void {
   if (selectedActionId.value === id) {
-    if (!selectedCapabilityAction.value) void loadItems(id);
+    if (!selectedSummaryAction.value) void loadItems(id);
     return;
   }
   void router.push({ path: route.path, query: route.query, hash: `#${id}` });
@@ -328,12 +365,16 @@ function selectFromHash(): void {
   const capability = capabilityActions.value.find(
     (action) => action.id === id || action.definitions.some((definition) => definition.id === id)
   );
+  const administration = administrationActions.value.find(
+    (action) =>
+      action.id === id || Object.values(adminHomeActions).some((definition) => definition.id === id)
+  );
   const next = id
-    ? (capability ?? navigationActions.value.find((action) => action.id === id))
+    ? (capability ?? administration ?? navigationActions.value.find((action) => action.id === id))
     : (navigationActions.value.find((action) => action.count > 0) ??
       (actions.value.length ? navigationActions.value[0] : undefined));
   selectedActionId.value = next?.id ?? null;
-  if (selectedActionId.value && !selectedCapabilityAction.value)
+  if (selectedActionId.value && !selectedSummaryAction.value)
     void loadItems(selectedActionId.value);
 }
 
@@ -369,6 +410,7 @@ onMounted(async () => {
   }
 });
 </script>
+
 <style scoped>
 .home-action-column {
   min-width: 0;

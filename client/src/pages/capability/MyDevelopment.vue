@@ -131,7 +131,10 @@
                 <section v-else data-test="target-evidence">
                   <target-gaps
                     :snapshot="target.expectations.framework.snapshot"
-                    :gaps="target.gaps" />
+                    :gaps="target.gaps"
+                    :can-plan="target.state === 'active'"
+                    :disabled="saving || !current"
+                    @plan="planGapAction(target.id, $event)" />
                 </section>
                 <v-btn class="mt-3" color="secondary" size="small" @click="openTarget(target)">
                   Edit target
@@ -260,6 +263,7 @@
       <v-card-title>{{ targetEditing ? "Edit target" : "Add target" }}</v-card-title>
       <v-card-text>
         <notice-message v-if="targetError" type="error">{{ targetError }}</notice-message>
+        <p v-if="targetEditing">{{ qualification(targetEditing.competencyId) }}</p>
         <v-select
           v-if="!targetEditing"
           v-model="targetForm.competencyId"
@@ -366,14 +370,6 @@
               density="compact"
               clearable
               no-data-text="No active catalogue items match" />
-            <p class="text-body-small mb-2">
-              Profile skills and interests are self-reported, not assessed proficiency or
-              qualifications. This private development action does not add it to your profile, move
-              an interest to your skills on completion, or grant recognition.
-            </p>
-            <v-btn to="/capability/skills" variant="text" size="small">
-              Request a catalogue addition
-            </v-btn>
           </template>
         </template>
         <v-select
@@ -429,6 +425,7 @@ import type {
   CapabilityDevelopment,
   CapabilityDevelopmentAction,
   CapabilitySkillsCatalogue,
+  CapabilitySkillsProfile,
   CapabilityReviewDetail,
   CapabilityReviewSummary,
   DevelopmentActionState,
@@ -503,6 +500,7 @@ const loading = ref(false);
 const pageError = ref("");
 const saving = ref(false);
 let generation = 0;
+let disposed = false;
 async function load() {
   const request = ++generation;
   own.value = null;
@@ -521,7 +519,12 @@ async function load() {
       capabilityRequest<CapabilityDevelopment>("/me"),
       capabilityRequest<CapabilityCatalogue>("/catalogue"),
     ]);
-    if (request === generation && current.value) {
+
+    if (
+      request === generation &&
+      current.value &&
+      data.employeeId === capability?.context.value?.employeeId
+    ) {
       own.value = data;
       catalogue.value = definitions;
     }
@@ -566,6 +569,7 @@ async function refreshOwn() {
 }
 watch([current, () => capability?.context.value?.employeeId], load, { immediate: true });
 onBeforeUnmount(() => {
+  disposed = true;
   generation++;
 });
 const qualification = (id: number) =>
@@ -760,6 +764,26 @@ function actionCriterionName(id: number) {
   }
   return `Criterion ${id}`;
 }
+function planGapAction(targetId: number, criterionId: number) {
+  if (!current.value || saving.value) return;
+  const target = own.value?.targets.find((target) => target.id === targetId);
+  if (
+    target?.state !== "active" ||
+    target.expectations.state !== "configured" ||
+    !target.expectations.framework.snapshot.criteria.some((c) => c.criterionId === criterionId) ||
+    !target.gaps.some(
+      (g) =>
+        g.criterionId === criterionId &&
+        (g.gap.state === "below_target" || g.gap.state === "not_assessed")
+    )
+  )
+    return;
+  openAction();
+  actionTargetType.value = "criterion";
+  clearActionContext();
+  actionForm.careerTargetId = targetId;
+  actionForm.criterionId = criterionId;
+}
 function openAction(action?: CapabilityDevelopmentAction) {
   actionEditing.value = action ? { ...action } : null;
   skillCategoryId.value = null;
@@ -862,6 +886,122 @@ async function transitionAction(
     saving.value = false;
   }
 }
+// One consumer for development handoffs: never race target and interest dialogs.
+let openingHandoff = false;
+let dialogSequence = 0;
+let navigationSequence = 0;
+watch(
+  [targetVisible, actionVisible, reviewVisible],
+  () => {
+    dialogSequence++;
+  },
+  { flush: "sync" }
+);
+watch(
+  () => route.fullPath,
+  () => {
+    navigationSequence++;
+  },
+  { flush: "sync" }
+);
+async function openDevelopmentHandoff() {
+  const key =
+    route.query.developQualification !== undefined ? "developQualification" : "developInterest";
+  const raw = route.query[key];
+  if (
+    disposed ||
+    raw === undefined ||
+    route.path !== "/capability/development" ||
+    !current.value ||
+    !own.value ||
+    !catalogue.value ||
+    loading.value ||
+    openingHandoff
+  )
+    return;
+  const request = generation;
+  const employeeId = capability?.context.value?.employeeId;
+  const draft = dialogSequence;
+  const blocked = targetVisible.value || actionVisible.value || reviewVisible.value || saving.value;
+
+  const navigation = navigationSequence;
+  const query = { ...route.query };
+  delete query[key];
+  const destination = { path: route.path, query, hash: route.hash };
+  const expectedPath = router.resolve(destination).fullPath;
+  const valid = () =>
+    request === generation &&
+    current.value &&
+    employeeId === capability?.context.value?.employeeId &&
+    draft === dialogSequence &&
+    !targetVisible.value &&
+    !actionVisible.value &&
+    !reviewVisible.value &&
+    !saving.value &&
+    route.fullPath === expectedPath &&
+    navigationSequence === navigation + 1;
+  openingHandoff = true;
+  try {
+    await router.replace(destination);
+    if (blocked || !valid()) return;
+    if (typeof raw !== "string" || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))
+      throw new Error(
+        key === "developQualification"
+          ? "This qualification is unavailable. Choose a qualification from the catalogue."
+          : "This development interest is unavailable. Choose an active interest from your own profile."
+      );
+
+    if (!valid() || !own.value || own.value.employeeId !== employeeId) return;
+    if (key === "developQualification") {
+      const competencyId = Number(raw);
+      if (!catalogue.value?.competencies.some((item) => item.id === competencyId))
+        throw new Error(
+          "This qualification is unavailable. Choose a qualification from the catalogue."
+        );
+      const matches = own.value.targets.filter(
+        (target) => target.employeeId === employeeId && target.competencyId === competencyId
+      );
+      openTarget(matches.find((target) => target.state === "active") ?? matches[0]);
+      targetForm.competencyId = competencyId;
+      return;
+    }
+    const [profile] = await Promise.all([
+      capabilityRequest<CapabilitySkillsProfile>(`/skills/profiles/${employeeId}`),
+      loadSkillsCatalogue(),
+    ]);
+    if (!valid()) return;
+    const entry = profile.entries.find(
+      (entry) => entry.id === Number(raw) && entry.relationship === "interest"
+    );
+    if (
+      profile.employeeId !== employeeId ||
+      !profile.canEdit ||
+      !entry ||
+      !developmentSkillOptions(skillsCatalogue.value, null).some((item) => item.id === entry.itemId)
+    )
+      throw new Error(
+        "This development interest is unavailable. Choose an active interest from your own profile."
+      );
+    openAction();
+    actionTargetType.value = "skill";
+    clearActionContext();
+    actionForm.skillItemId = entry.itemId;
+  } catch (error) {
+    if (valid()) pageError.value = capabilityError(error);
+  } finally {
+    openingHandoff = false;
+    // A newer navigation may have arrived while the previous handoff was awaiting a read.
+    if (route.query.developQualification !== undefined || route.query.developInterest !== undefined)
+      void openDevelopmentHandoff();
+  }
+}
+watch(
+  [() => route.fullPath, current, own],
+  () => {
+    void openDevelopmentHandoff();
+  },
+  { immediate: true }
+);
 const reviewOptions = computed(
   () =>
     catalogue.value?.competencies.filter(

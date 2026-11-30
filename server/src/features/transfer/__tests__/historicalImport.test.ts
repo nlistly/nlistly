@@ -63,6 +63,37 @@ const input: HistoricalFileInput = {
   },
 };
 describe("historical mapping", () => {
+  it("retains an assessor rating outside the qualification targets with its own pinned definition", () => {
+    const criterion = {
+      criterionId: 9,
+      criterionRevision: 1,
+      code: "PM3_3",
+      name: "Project objectives",
+      description: "Clarify scope",
+      anchors: [{ rank: 3, text: "Observed independently" }],
+    };
+    const rows = { ...inspection, rows: [{ ...inspection.rows[0]!, code: "PM3_3" }] };
+    const file = {
+      ...input,
+      mapping: {
+        ...input.mapping,
+        criteria: { PM3_3: 9 },
+        levels: { "0": "unassessed" as const, "2": 3 },
+      },
+    };
+    const result = prepareHistoricalFile(rows, file, framework, [criterion]);
+    expect(result.selfAnswers[0]!.rank).toBeNull();
+    expect(result.assessorAnswers[0]).toMatchObject({ criterionId: 9, rank: 3 });
+    expect(result.sourceRows[0]).toMatchObject({
+      code: "PM3_3",
+      selfScore: "0",
+      assessorScore: "2",
+      mappedCriterion: criterion,
+    });
+    expect(result.framework.criteria).toEqual(framework.criteria);
+    expect(result.framework.criteria.some((row) => row.criterionId === 9)).toBe(false);
+  });
+
   it("accepts explicit unassessed mappings without treating unmapped scores as unassessed", () => {
     const file = {
       ...input,

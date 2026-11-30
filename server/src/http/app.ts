@@ -3783,12 +3783,8 @@ export function createApp(options: AppOptions = {}) {
   });
 
   // Serve the built SPA when available; development may use Vite separately.
-  const clientDir =
-    process.env.SERVE_CLIENT === "false"
-      ? undefined
-      : (process.env.CLIENT_DIST_DIR ??
-        fileURLToPath(new URL("../../../client/dist", import.meta.url)));
-  if (clientDir && existsSync(clientDir)) {
+  const clientDir = fileURLToPath(new URL("../../../client/dist", import.meta.url));
+  if (existsSync(clientDir)) {
     app.use(
       express.static(clientDir, {
         setHeaders(response, file) {

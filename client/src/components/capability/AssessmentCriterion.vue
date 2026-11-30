@@ -1,11 +1,12 @@
 <template>
   <section
     class="assessment-criterion"
+    :data-assessment-criterion="criterion.criterionId"
     :class="{ 'py-5 border-b': !embedded, 'assessment-criterion--embedded': embedded && !viewOnly }"
     :aria-label="`${label} ${criterionLabel(criterion)}`">
     <h3 v-if="!embedded">{{ criterionLabel(criterion) }}</h3>
     <p v-if="!embedded" class="text-pre-wrap my-3">{{ criterion.description }}</p>
-    <div class="my-4">
+    <div class="my-4" data-assessment-field="rating">
       <v-slider
         :model-value="displayRank ?? 0"
         :min="0"
@@ -36,6 +37,7 @@
     </div>
     <div v-if="!viewOnly" class="assessment-comment" :class="{ 'mt-4': embedded }">
       <v-textarea
+        data-assessment-field="narrative"
         :model-value="modelValue.narrative"
         :label="`${label} narrative for ${criterionLabel(criterion)}`"
         :maxlength="4000"
@@ -48,6 +50,8 @@
         :key="index"
         class="reference-row d-flex ga-3 align-center">
         <v-text-field
+          data-assessment-field="reference"
+          :data-reference-index="index"
           :model-value="link"
           :label="`${label} reference link ${index + 1} for ${criterionLabel(criterion)}`"
           :maxlength="2000"

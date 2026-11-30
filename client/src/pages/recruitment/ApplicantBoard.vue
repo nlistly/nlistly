@@ -44,7 +44,12 @@
           </div>
           <v-spacer />
           <v-divider v-if="!isDesktop" />
-          <v-alert density="compact" type="info" variant="tonal" max-height="3.2em">
+          <v-alert
+            class="py-1 px-2"
+            density="compact"
+            type="info"
+            variant="tonal"
+            max-height="3.2em">
             {{ selectedRar?.why ?? "-" }}
           </v-alert>
         </div>
@@ -73,7 +78,12 @@
               {{ applicantsByState(entryState.id).length }}
             </v-chip>
           </div>
-          <v-btn color="primary" size="small" prepend-icon="mdi-plus" @click="openCreateDialog">
+          <v-btn
+            v-if="can('manage:applicants')"
+            color="primary"
+            size="small"
+            prepend-icon="mdi-plus"
+            @click="openCreateDialog">
             Add applicant
           </v-btn>
         </div>
@@ -218,6 +228,15 @@
     </template>
 
     <template v-else>
+      <v-btn
+        v-if="entryState && can('manage:applicants')"
+        class="mb-2"
+        color="primary"
+        size="small"
+        prepend-icon="mdi-plus"
+        @click="openCreateDialog">
+        Add applicant
+      </v-btn>
       <v-list class="mobile-applicant-list w-100" v-if="!isLoading || applicants.length > 0">
         <template v-for="state in workflowOptions.states" :key="state.id">
           <v-list-subheader class="mobile-state-label">
@@ -286,6 +305,25 @@
             <v-icon>mdi-close</v-icon>
           </v-btn>
         </div>
+        <v-select
+          class="mx-5 my-2 flex-0-0"
+          :model-value="null"
+          :items="drawerMoveStates"
+          item-title="name"
+          item-value="id"
+          label="Move to…"
+          :disabled="workflowMovePending || drawerMoveStates.length === 0"
+          :loading="workflowMovePending"
+          hide-details
+          density="compact"
+          @update:model-value="moveApplicant(drawerApplicant, $event)" />
+        <notice-message
+          v-if="workflowMoveFailure?.applicantId === drawerApplicant.id"
+          type="error"
+          class="mx-5 mb-3 flex-0-0"
+          data-test="drawer-move-error">
+          {{ workflowMoveFailure.message }}
+        </notice-message>
         <v-tabs
           v-model="drawerTab"
           class="flex-shrink-0 mx-5 mb-3"
@@ -1785,6 +1823,7 @@ async function scheduleInterview() {
 }
 
 async function openCreateDialog() {
+  if (!can("manage:applicants")) return;
   editingApplicant.value = null;
   selectedApplicantProfileId.value = null;
   applicantProfiles.value = [];
@@ -1990,14 +2029,21 @@ function endDragging() {
   stopAutoScroll();
 }
 
-const allowedDropStateIds = computed(() => {
-  const from = draggedApplicant.value?.workflowStateName ?? null;
-  return new Set(
-    workflowOptions.value.states
-      .filter((state) => canDragBetween(from, state.name))
-      .map((state) => state.id)
+const workflowMovePending = ref(false);
+const workflowMoveFailure = ref<{ applicantId: number; message: string } | null>(null);
+function moveStates(applicant: Applicant | null) {
+  return workflowOptions.value.states.filter(
+    (state) => can("manage:applicants") && canDragBetween(applicant?.workflowStateName, state.name)
   );
-});
+}
+
+const drawerMoveStates = computed(() => moveStates(drawerApplicant.value));
+const allowedDropStateIds = computed(
+  () =>
+    new Set(
+      (workflowMovePending.value ? [] : moveStates(draggedApplicant.value)).map((state) => state.id)
+    )
+);
 
 /** The wrapper prevents dragover navigation; highlight only permitted targets. */
 function hoverDropZone(state: { id: number }) {
@@ -2008,9 +2054,18 @@ async function dropApplicant(workflowStateId: number) {
   const applicant = draggedApplicant.value;
   draggedApplicant.value = null;
   dropTargetStateId.value = null;
-  if (!applicant || applicant.workflowStateId === workflowStateId) return;
+  await moveApplicant(applicant, workflowStateId);
+}
+
+async function moveApplicant(applicant: Applicant | null, workflowStateId: number | null) {
+  if (workflowMovePending.value || !can("manage:applicants")) return;
+  if (!applicant || workflowStateId === null || applicant.workflowStateId === workflowStateId)
+    return;
   const target = workflowOptions.value.states.find((option) => option.id === workflowStateId);
   if (!canDragBetween(applicant.workflowStateName, target?.name)) return;
+  workflowMovePending.value = true;
+  workflowMoveFailure.value = null;
+  pageError.value = "";
   try {
     const response = await fetch(`/api/applicants/${applicant.id}/workflow-state`, {
       method: "PATCH",
@@ -2025,6 +2080,9 @@ async function dropApplicant(workflowStateId: number) {
     }
   } catch (error) {
     pageError.value = error instanceof Error ? error.message : "Unable to update workflow state.";
+    workflowMoveFailure.value = { applicantId: applicant.id, message: pageError.value };
+  } finally {
+    workflowMovePending.value = false;
   }
 }
 

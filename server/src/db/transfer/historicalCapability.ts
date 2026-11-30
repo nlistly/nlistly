@@ -9,6 +9,8 @@ import {
   type HistoricalFilePreview,
   type HistoricalImportContext,
   type HistoricalImportRequest,
+  type HistoricalFileInput,
+  type HistoricalCriterionSnapshot,
   type HistoricalPreview,
   type SecurityRole,
 } from "@nlistly/shared";
@@ -35,6 +37,7 @@ import {
 } from "../../features/capability/capabilityInput.js";
 import {
   historicalMapping,
+  historicalEvidenceChange,
   historicalRequest,
   prepareHistoricalFile,
   workbookContent,
@@ -48,12 +51,22 @@ const missing = () => new CapabilityError(404, "not_found", "Record not found");
 function qualificationDecision(input: {
   choice: number | null | undefined;
   recognised: boolean;
+  profileQualification: number | null;
+  exactRecognised: boolean;
   revoked: boolean;
   confirmed: boolean;
   hasNewAssessment: boolean;
 }): { qualification: HistoricalEmployeeResult["qualification"]; error: string | null } {
+  if (
+    input.choice != null &&
+    input.profileQualification === input.choice &&
+    !input.exactRecognised &&
+    !input.revoked
+  )
+    return { qualification: "reconciled", error: null };
   if (input.recognised || input.choice == null) return { qualification: "unchanged", error: null };
-  if (!input.revoked) return { qualification: "set", error: null };
+  if (!input.revoked)
+    return { qualification: input.hasNewAssessment ? "set" : "unchanged", error: null };
   if (!input.confirmed) return { qualification: "revoked_conflict", error: null };
   if (!input.hasNewAssessment)
     return {
@@ -92,6 +105,13 @@ const safeMessage = (error: unknown) =>
   error instanceof CapabilityError
     ? error.message
     : "Import failed; no changes for this employee were saved.";
+const evidenceKey = (file: HistoricalFileInput) =>
+  "evidence:" +
+  createHash("sha256")
+    .update(
+      JSON.stringify([file.employeeId, file.filename, file.frameworkVersionId, file.assessmentDate])
+    )
+    .digest("hex");
 export type HistoricalCapabilityStore = ReturnType<typeof createHistoricalCapabilityStore>;
 function revokedFingerprint(
   awards: Array<{ id: number; competencyId: number; version: number; revokedAt: Date | null }>,
@@ -180,6 +200,7 @@ export function createHistoricalCapabilityStore(database: Database = db) {
         name: capabilityCriteria.name,
         disciplineId: capabilityCriteria.disciplineId,
         scaleVersionId: capabilityCriteria.scaleVersionId,
+        archivedAt: capabilityCriteria.archivedAt,
       })
       .from(capabilityCriteria)
       .where(inArray(capabilityCriteria.disciplineId, ids));
@@ -195,7 +216,10 @@ export function createHistoricalCapabilityStore(database: Database = db) {
       canImport: true,
       disciplines: scope.map((row) => ({ id: row.id, name: row.name })),
       frameworks: definitions.map((row, index) => ({ ...row, snapshot: snapshots[index]! })),
-      criteria,
+      criteria: criteria.map((row) => ({
+        ...row,
+        archivedAt: row.archivedAt?.toISOString() ?? null,
+      })),
       profiles: profiles.map((row) => ({
         id: row.id,
         name: row.name,
@@ -272,10 +296,9 @@ export function createHistoricalCapabilityStore(database: Database = db) {
           workbookContent(file.content),
           file.mapping.columns
         );
-        const value = prepareHistoricalFile(inspection, file, framework.snapshot);
         const key = JSON.stringify([file.employeeId, framework.competencyId, file.assessmentDate]);
         const [existing] = await connection
-          .select({ contentHash: historicalCompetencyAssessments.contentHash })
+          .select()
           .from(historicalCompetencyAssessments)
           .where(
             and(
@@ -284,8 +307,59 @@ export function createHistoricalCapabilityStore(database: Database = db) {
               eq(historicalCompetencyAssessments.assessmentDate, file.assessmentDate)
             )
           );
-        const hash = existing?.contentHash ?? seen.get(key);
-        if (hash && hash !== value.contentHash)
+        const mappedIds = [
+          ...new Set(
+            inspection.rows
+              .filter((row) => !file.mapping.excludedCodes.includes(row.code))
+              .map((row) => file.mapping.criteria[row.code])
+              .filter(
+                (id): id is number =>
+                  id != null &&
+                  !framework.snapshot.criteria.some((criterion) => criterion.criterionId === id)
+              )
+          ),
+        ];
+        const definitions = mappedIds.length
+          ? await connection
+              .select()
+              .from(capabilityCriteria)
+              .where(inArray(capabilityCriteria.id, mappedIds))
+          : [];
+        const extra: HistoricalCriterionSnapshot[] = mappedIds.flatMap((id) => {
+          const retained = existing?.sourceRows.find(
+            (row) => row.mappedCriterion?.criterionId === id
+          )?.mappedCriterion;
+          if (retained) return [retained];
+          const row = definitions.find(
+            (row) =>
+              row.id === id &&
+              row.disciplineId === framework.snapshot.disciplineId &&
+              row.scaleVersionId === framework.snapshot.scaleVersionId &&
+              row.archivedAt === null
+          );
+          return row
+            ? [
+                {
+                  criterionId: row.id,
+                  criterionRevision: row.revision,
+                  code: row.code,
+                  name: row.name,
+                  description: row.description,
+                  anchors: row.anchors,
+                },
+              ]
+            : [];
+        });
+        const value = prepareHistoricalFile(inspection, file, framework.snapshot, extra);
+        const seenHash = seen.get(key);
+        const status = existing
+          ? historicalEvidenceChange(existing, value)
+          : seenHash
+            ? seenHash === value.contentHash
+              ? "duplicate"
+              : "conflict"
+            : "new";
+        if (status === "conflict" || (seenHash && seenHash !== value.contentHash))
           throw new CapabilityError(
             409,
             "historical_conflict",
@@ -295,8 +369,23 @@ export function createHistoricalCapabilityStore(database: Database = db) {
         Object.assign(base, {
           competencyId: framework.competencyId,
           contentHash: value.contentHash,
-          status: hash ? "duplicate" : "new",
-          warnings: inspection.warnings,
+          status,
+          warnings: [
+            ...inspection.warnings,
+            ...inspection.rows
+              .filter(
+                (row) => file.mapping.excludedCodes.includes(row.code) && row.assessorScore !== null
+              )
+              .map(
+                (row) =>
+                  `${row.code}: excluded assessor evidence will not contribute to development baselines.`
+              ),
+            ...(status === "supplement"
+              ? [
+                  "Adds previously omitted evidence from the original workbook. Retained ratings and recognition are unchanged.",
+                ]
+              : []),
+          ],
           criteria: value.assessorAnswers.length,
         });
         prepared.push(value);
@@ -320,6 +409,9 @@ export function createHistoricalCapabilityStore(database: Database = db) {
         status: errors.length ? "invalid" : "imported",
         imported: selected.filter((file) => file.status === "new").length,
         skipped: selected.filter((file) => file.status === "duplicate").length,
+        ...(selected.some((file) => file.status === "supplement")
+          ? { supplemented: selected.filter((file) => file.status === "supplement").length }
+          : {}),
         qualification: "unchanged",
         errors,
       };
@@ -488,9 +580,10 @@ export function createHistoricalCapabilityStore(database: Database = db) {
     },
     async preview(value: unknown, username: string): Promise<HistoricalPreview> {
       const data = historicalRequest(value);
-      const { previews } = await prepare(database, data, username);
+      const { previews, prepared } = await prepare(database, data, username);
       const groups = employeesPreview(data, previews);
       const reawardState: Record<string, string> = {};
+      for (const value of prepared) reawardState[evidenceKey(value.input)] = value.contentHash;
       for (const group of groups) {
         const awards = await database
           .select()
@@ -526,6 +619,10 @@ export function createHistoricalCapabilityStore(database: Database = db) {
         const decision = qualificationDecision({
           choice,
           recognised,
+          profileQualification: subject?.competencyId ?? null,
+          exactRecognised: awards.some(
+            (award) => !award.revokedAt && award.competencyId === choice
+          ),
           revoked: awards.some((award) => award.revokedAt && award.competencyId === choice),
           confirmed: choice != null && data.reaward?.[String(group.employeeId)] === choice,
           hasNewAssessment: previews.some(
@@ -544,7 +641,7 @@ export function createHistoricalCapabilityStore(database: Database = db) {
         }
       }
       const issued = String(Date.now());
-      const encoded = Object.keys(data.reaward ?? {}).length
+      const encoded = Object.keys(reawardState).length
         ? Buffer.from(JSON.stringify(reawardState)).toString("base64url")
         : undefined;
       return {
@@ -640,6 +737,16 @@ export function createHistoricalCapabilityStore(database: Database = db) {
                 const errors = previews.flatMap((file) => file.errors);
                 if (errors.length)
                   throw new CapabilityError(409, "invalid_employee_import", errors.join(" "));
+                if (
+                  prepared.some(
+                    (value) => checkedReawards[evidenceKey(value.input)] !== value.contentHash
+                  )
+                )
+                  throw new CapabilityError(
+                    409,
+                    "preview_changed",
+                    "Criterion definitions changed after preview. Recheck the import."
+                  );
                 const awards = await tx
                   .select()
                   .from(employeeCompetencyAwards)
@@ -669,6 +776,10 @@ export function createHistoricalCapabilityStore(database: Database = db) {
                 const decision = qualificationDecision({
                   choice,
                   recognised,
+                  profileQualification: subject.competencyId,
+                  exactRecognised: awards.some(
+                    (award) => !award.revokedAt && award.competencyId === choice
+                  ),
                   revoked: awards.some((award) => award.revokedAt && award.competencyId === choice),
                   confirmed: choice != null && selected.reaward?.[String(employeeId)] === choice,
                   hasNewAssessment: previews.some(
@@ -689,6 +800,7 @@ export function createHistoricalCapabilityStore(database: Database = db) {
                   );
                 let imported = 0;
                 let skipped = 0;
+                let supplemented = 0;
                 const sources = new Map<number, { id: number; date: string }>();
                 const newSources = new Map<number, { id: number; date: string }>();
                 for (const value of prepared) {
@@ -711,14 +823,41 @@ export function createHistoricalCapabilityStore(database: Database = db) {
                     .for("update");
                   let id: number;
                   if (existing) {
-                    if (existing.contentHash !== value.contentHash)
+                    const change = historicalEvidenceChange(existing, value);
+                    if (change === "conflict")
                       throw new CapabilityError(
                         409,
                         "historical_conflict",
                         "Conflicting historical assessment; no employee changes were saved."
                       );
                     id = existing.id;
-                    skipped++;
+                    if (change === "supplement") {
+                      await tx
+                        .update(historicalCompetencyAssessments)
+                        .set({
+                          selfAnswers: value.selfAnswers,
+                          assessorAnswers: value.assessorAnswers,
+                          sourceRows: value.sourceRows,
+                          contentHash: value.contentHash,
+                        })
+                        .where(eq(historicalCompetencyAssessments.id, id));
+                      supplemented++;
+                      await tx.insert(auditEvents).values({
+                        entityType: "historical_assessment",
+                        entityId: id,
+                        action: "historical_evidence_supplemented",
+                        changedBy: username,
+                        changedByEmployeeId: actor.employeeId,
+                        details: {
+                          employeeId,
+                          competencyId: value.framework.competencyId,
+                          addedCriteria:
+                            value.assessorAnswers.length - existing.assessorAnswers.length,
+                          previousContentHash: existing.contentHash,
+                          contentHash: value.contentHash,
+                        },
+                      });
+                    } else skipped++;
                   } else {
                     const [{ id: newId }] = await tx
                       .insert(historicalCompetencyAssessments)
@@ -771,7 +910,11 @@ export function createHistoricalCapabilityStore(database: Database = db) {
                       date: value.input.assessmentDate,
                     });
                 }
-                if (qualification === "set" || qualification === "reawarded") {
+                if (
+                  qualification === "set" ||
+                  qualification === "reawarded" ||
+                  qualification === "reconciled"
+                ) {
                   const source = (qualification === "reawarded" ? newSources : sources).get(
                     choice!
                   );
@@ -785,17 +928,20 @@ export function createHistoricalCapabilityStore(database: Database = db) {
                     awardedByEmployeeId: actor.employeeId,
                     createdByEmployeeId: actor.employeeId,
                   });
-                  await tx
-                    .update(employees)
-                    .set({ competencyId: choice! })
-                    .where(eq(employees.id, employeeId));
+                  if (qualification !== "reconciled")
+                    await tx
+                      .update(employees)
+                      .set({ competencyId: choice! })
+                      .where(eq(employees.id, employeeId));
                   await tx.insert(auditEvents).values({
                     entityType: "competency_award",
                     entityId: employeeId,
                     action:
                       qualification === "reawarded"
                         ? "historical_qualification_reawarded"
-                        : "historical_qualification_recorded",
+                        : qualification === "reconciled"
+                          ? "historical_qualification_reconciled"
+                          : "historical_qualification_recorded",
                     changedBy: username,
                     changedByEmployeeId: actor.employeeId,
                     details: {
@@ -817,6 +963,7 @@ export function createHistoricalCapabilityStore(database: Database = db) {
                   status: "imported",
                   imported,
                   skipped,
+                  ...(supplemented ? { supplemented } : {}),
                   qualification,
                   errors: [],
                 };

@@ -14,6 +14,7 @@ export * from "./platform/installation.js";
 export * from "./platform/navigation.js";
 export * from "./platform/auditHistory.js";
 export * from "./settings/feedback.js";
+export * from "./settings/adminHomeActions.js";
 export * from "./transfer/employeeImport.js";
 
 export type HealthResponse = {

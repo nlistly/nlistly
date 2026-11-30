@@ -552,7 +552,6 @@ describe.runIf(process.env.RUN_DEPLOYMENT_COMPOSE_TESTS === "1")("Actual Compose
       LDAP_BIND_DN: literal,
       LDAP_BIND_CREDENTIALS: literal,
       LDAP_AUTHORIZED_GROUP: literal,
-      LDAP_ADMIN_GROUP: literal,
       EMAIL_MODE: "live",
       EMAIL_APP_URL: "https://fictional.example",
       EMAIL_TENANT_ID: "11111111-1111-1111-1111-111111111111",

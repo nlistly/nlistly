@@ -52,7 +52,6 @@ net.Socket.prototype.connect = function (...args) {
         TMPDIR: snapshot,
         NODE_ENV: "production",
         PORT: String(port),
-        SERVE_CLIENT: "false",
         ...overrides,
       },
       stdio: ["ignore", "pipe", "pipe"],
