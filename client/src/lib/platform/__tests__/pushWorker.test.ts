@@ -50,6 +50,21 @@ function worker() {
 }
 
 describe("public push worker", () => {
+  it("displays and opens an authenticated induction reference without persisting the URL", async () => {
+    const w = worker();
+    w.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ ...message, url: "/induction/42" }),
+    });
+    await w.dispatch("push", { deliveryId });
+    expect(w.showNotification).toHaveBeenCalledExactlyOnceWith(
+      message.title,
+      expect.objectContaining({ data: { deliveryId } })
+    );
+    await w.dispatch("notificationclick", { deliveryId });
+    expect(w.openWindow).toHaveBeenCalledExactlyOnceWith("https://nlistly.example/induction/42");
+    expect(w.fetch).toHaveBeenCalledTimes(2);
+  });
   it("revalidates clicks rather than trusting notification data URLs", async () => {
     for (const url of [
       "/",

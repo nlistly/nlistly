@@ -69,7 +69,7 @@ describe.skipIf(!explicit)("offer upgrades through the classified installation p
         const installed = (
           await fixture.pool.query("SELECT * FROM __drizzle_migrations ORDER BY id")
         ).rows;
-        expect(installed).toHaveLength(2);
+        expect(installed).toHaveLength(3);
         expect(installed.slice(0, ledger.length)).toEqual(ledger);
         expect(run().status).toBe(0);
         expect(
@@ -103,7 +103,7 @@ describe.skipIf(!explicit)("offer upgrades through the classified installation p
       ).toEqual([{ n: 1 }]);
       expect(
         (await fixture.pool.query("SELECT count(*)::integer AS n FROM __drizzle_migrations")).rows
-      ).toEqual([{ n: 2 }]);
+      ).toEqual([{ n: 3 }]);
     } finally {
       await rm(old.directory, { recursive: true, force: true });
       await fixture.close();

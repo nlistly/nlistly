@@ -88,12 +88,16 @@
           <v-col cols="12" sm="6">
             <v-switch
               v-model="eventDraft.enabled"
-              label="Enable event"
+              :label="
+                eventDraft.type === 'induction_work'
+                  ? 'Include in the global digest'
+                  : 'Enable event'
+              "
               color="primary"
               density="compact"
               hide-details />
           </v-col>
-          <v-col cols="12" sm="6">
+          <v-col v-if="eventDraft.type !== 'induction_work'" cols="12" sm="6">
             <v-select
               v-model="eventDraft.cadence"
               :items="cadences"
@@ -116,6 +120,7 @@
           </v-col>
         </v-row>
         <v-switch
+          v-if="eventDraft.type !== 'induction_work'"
           v-model="eventDraft.includeInDigest"
           label="Also include in the global digest"
           color="primary"
@@ -352,6 +357,7 @@ const labels: Record<EmailEventType, string> = {
   review_results: "Review results",
   final_assessments: "Final assessments",
   offer_updates: "Offer updates",
+  induction_work: "Outstanding induction work",
 };
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map(
   (title, i) => ({ title, value: i + 1 })

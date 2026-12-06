@@ -46,7 +46,7 @@ export const pushSubscriptions = pgTable(
     check("push_subscription_endpoint_length", sql`length(${t.endpoint}) between 1 and 2048`),
     check(
       "push_subscription_events",
-      sql`jsonb_typeof(${t.events}) = 'array' and jsonb_array_length(${t.events}) <= 6 and ${t.events} <@ '["panel_assigned","screen_cvs","publish_notes","review_results","final_assessments","offer_updates"]'::jsonb`
+      sql`jsonb_typeof(${t.events}) = 'array' and jsonb_array_length(${t.events}) <= 7 and ${t.events} <@ '["panel_assigned","screen_cvs","publish_notes","review_results","final_assessments","offer_updates","induction_work"]'::jsonb`
     ),
   ]
 );
@@ -79,7 +79,7 @@ export const pushDeliveries = pgTable(
     index("push_delivery_lease").on(t.state, t.leaseUntil),
     check(
       "push_delivery_event",
-      sql`${t.eventType} in ('panel_assigned','screen_cvs','publish_notes','review_results','final_assessments','offer_updates')`
+      sql`${t.eventType} in ('panel_assigned','screen_cvs','publish_notes','review_results','final_assessments','offer_updates','induction_work')`
     ),
     check("push_delivery_attempts", sql`${t.attempts} between 0 and 5`),
     check(

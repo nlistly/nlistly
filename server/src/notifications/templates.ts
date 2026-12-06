@@ -133,8 +133,11 @@ export interface RenderContext {
   recipientName: string;
   eventName: string;
   items: EmailRenderItem[];
+  total?: number;
+  overflowLinks?: EmailRenderItem[];
   appUrl: string;
 }
+export const EMAIL_ITEM_LIMIT = 100;
 export function renderEmail(
   event: Pick<EmailEventSetting, "subject" | "bodyHtml">,
   template: EmailTemplate,
@@ -155,22 +158,36 @@ export function renderEmail(
     origin.pathname !== "/"
   )
     throw new Error("Invalid canonical application URL");
-  const links = context.items.slice(0, 100).map((item) => {
+  const total = context.total ?? context.items.length;
+  if (!Number.isSafeInteger(total) || total < context.items.length)
+    throw new Error("Invalid notification item count");
+  const toLink = (item: EmailRenderItem) => {
     if (!item.path.startsWith("/") || item.path.startsWith("//") || /[\\\x00-\x1f]/.test(item.path))
       throw new Error("Invalid notification link");
     const url = new URL(item.path, origin);
     if (url.origin !== origin.origin) throw new Error("Invalid notification origin");
     return { title: item.title.slice(0, 300), url: url.href };
-  });
-  if (context.items.length > links.length)
-    links.push({
-      title: `${context.items.length - links.length} more - view all current work in Nlistly`,
-      url: origin.href,
-    });
+  };
+  const links = context.items.slice(0, EMAIL_ITEM_LIMIT).map(toLink);
+  if (total > links.length) {
+    const hidden = total - links.length;
+    if (context.overflowLinks?.length) {
+      links.push(
+        ...context.overflowLinks.map((item) =>
+          toLink({
+            ...item,
+            title: `${item.title} — ${hidden} more item(s) across the linked work areas`,
+          })
+        )
+      );
+    } else {
+      links.push({ title: `${hidden} more - view all current work in Nlistly`, url: origin.href });
+    }
+  }
   const values: Record<string, string> = {
     recipientName: context.recipientName,
     eventName: context.eventName,
-    count: String(context.items.length),
+    count: String(total),
     appUrl: origin.origin,
     brandName: template.brandName,
   };

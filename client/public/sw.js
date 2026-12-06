@@ -11,7 +11,7 @@ function deliveryIdFrom(value) {
 
 function safeTaskUrl(value) {
   return typeof value === "string" &&
-    /^(?:\/|\/(?:interviews|rar|final-assessments|offers)\/[1-9]\d*|\/interview-review\/[a-z][a-z0-9-]*\/[1-9]\d*)$/.test(
+    /^(?:\/|\/(?:interviews|rar|final-assessments|offers)\/[1-9]\d*|\/induction\/[1-9]\d{0,9}|\/interview-review\/[a-z][a-z0-9-]*\/[1-9]\d*)$/.test(
       value
     )
     ? value

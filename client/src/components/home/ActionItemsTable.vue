@@ -7,6 +7,46 @@
 
   <action-items-empty-state v-else-if="rows.length === 0" />
 
+  <v-card v-else-if="action.id === 'induction-work'" variant="outlined" class="mb-8">
+    <template #title>
+      <span class="text-wrap">
+        {{ inductionRows.length }} induction{{ inductionRows.length === 1 ? "" : "s" }} with pending
+        tasks
+      </span>
+    </template>
+    <v-card-text>
+      <p class="text-medium-emphasis text-body-medium mb-2">
+        Open an induction to review its outstanding checklist tasks.
+      </p>
+    </v-card-text>
+    <v-data-table
+      :headers="inductionHeaders"
+      :items="inductionRows"
+      item-value="id"
+      :items-per-page="10"
+      class="elevation-1">
+      <template #item="{ item }">
+        <tr>
+          <td>{{ item.starterName }}</td>
+          <td>{{ item.plannedEmploymentStartDate ?? "Not set" }}</td>
+          <td>{{ item.plannedInductionStartDate ?? "Not set" }}</td>
+          <td>{{ item.pendingCount }} pending</td>
+          <td>
+            <v-btn
+              size="small"
+              color="primary"
+              variant="tonal"
+              prepend-icon="mdi-arrow-right"
+              :to="`/induction/${item.id}`">
+              Open checklist
+            </v-btn>
+          </td>
+        </tr>
+      </template>
+      <template #no-data><action-items-empty-state /></template>
+    </v-data-table>
+  </v-card>
+
   <v-card v-else-if="kind === 'schedule'" variant="outlined" class="mb-8">
     <template #title>
       <span class="text-wrap">{{ candidateListTitle }}</span>
@@ -145,6 +185,7 @@
 import { computed } from "vue";
 import type {
   HomeAction,
+  HomeActionInductionItem,
   HomeActionContext,
   HomeActionApplicantItem,
   HomeActionInterviewItem,
@@ -161,10 +202,16 @@ const props = withDefaults(
     context?: HomeActionContext;
     loading: boolean;
     errorMessage: string | null;
-    items: HomeActionApplicantItem[] | HomeActionInterviewItem[] | HomeActionScheduleItem[] | null;
+    items:
+      | HomeActionApplicantItem[]
+      | HomeActionInterviewItem[]
+      | HomeActionScheduleItem[]
+      | HomeActionInductionItem[]
+      | null;
   }>(),
   { items: null, context: "visible" }
 );
+const inductionRows = computed(() => (props.items ?? []) as HomeActionInductionItem[]);
 
 type Column =
   { title: string; key: string } | { title: string; key: string; sortable: boolean; fixed: "end" };
@@ -267,15 +314,14 @@ const scheduleRows = computed<HomeActionScheduleItem[]>(() =>
   kind.value === "schedule" ? ((props.items as HomeActionScheduleItem[] | null) ?? []) : []
 );
 
-const rows = computed<
-  HomeActionApplicantItem[] | HomeActionInterviewItem[] | HomeActionScheduleItem[]
->(() =>
-  kind.value === "applicant"
-    ? applicantRows.value
-    : kind.value === "schedule"
-      ? scheduleRows.value
-      : interviewRows.value
-);
+const rows = computed(() => props.items ?? []);
+const inductionHeaders: Column[] = [
+  { title: "Member", key: "starterName" },
+  { title: "Employment start date", key: "plannedEmploymentStartDate" },
+  { title: "Induction start date", key: "plannedInductionStartDate" },
+  { title: "Outstanding actions", key: "pendingCount" },
+  { title: "Action", key: "action", sortable: false, fixed: "end" },
+];
 
 const scheduleHeaders: Column[] = [
   { title: "Applicant", key: "firstName" },

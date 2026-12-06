@@ -6,7 +6,7 @@ import {
   type EmailRenderItem,
   type OrgScopeSnapshot,
 } from "@nlistly/shared";
-import type { RevalidatedEmailTask } from "./worker.js";
+import type { EmailDigestRevalidator, RevalidatedEmailTask } from "./worker.js";
 import {
   employees,
   interviewPanelMembers,
@@ -34,6 +34,9 @@ import { emailSettings } from "../db/emailSchema.js";
 import { enqueueImmediateEmail } from "./scheduler.js";
 import type { EmailSqlSession } from "./store.js";
 import { validateEventSetting } from "./settingsStore.js";
+import { listInductionWork, sampleInductionWork } from "../db/induction/notificationTasks.js";
+import { EMAIL_ITEM_LIMIT } from "./templates.js";
+import { inductionEmailPreferences } from "../db/inductionSchema.js";
 
 type Recipient = {
   id: number;
@@ -47,10 +50,15 @@ export interface NotificationDomainOptions {
   clock?: () => Date;
 }
 export interface NotificationDomain {
+  revalidateDigest: EmailDigestRevalidator;
   readTasks(type: EmailEventType): Promise<EmailTask[]>;
   revalidate(task: EmailTask): Promise<RevalidatedEmailTask | null>;
 }
 export interface PushTaskDomain {
+  readInductionWork?(
+    employeeId: number,
+    session: EmailSqlSession
+  ): ReturnType<typeof listInductionWork>;
   readTasks(recipientId: number, type: EmailEventType): Promise<EmailTask[]>;
   revalidate(task: EmailTask): Promise<{ path: string } | null>;
 }
@@ -79,23 +87,59 @@ async function recipients(
         eq(employees.disabled, false),
         inArray(
           employees.securityRole,
-          roleOrder.slice(roleOrder.indexOf(notificationMinimumRole[type]))
+          type === "induction_work"
+            ? ["induction", "manager", "admin"]
+            : roleOrder.filter((role) =>
+                role === "induction"
+                  ? notificationMinimumRole[type] === "user"
+                  : roleOrder.indexOf(role) >= roleOrder.indexOf(notificationMinimumRole[type])
+              )
         ),
-        notificationCandidatePredicate(type),
+        type === "induction_work"
+          ? sql`not exists (select 1 from ${inductionEmailPreferences}
+          where ${inductionEmailPreferences.employeeId} = ${employees.id} and not ${inductionEmailPreferences.enabled})`
+          : notificationCandidatePredicate(type),
         employeeId === undefined ? undefined : eq(employees.id, employeeId)
       )
     )
     .orderBy(asc(employees.id));
 }
 
-type TaskItem = { task: EmailTask; item: EmailRenderItem };
+type TaskItem = { task: EmailTask; item: EmailRenderItem; total?: number };
+const digestWorkAreas: Record<EmailEventType, EmailRenderItem> = {
+  induction_work: { title: "Induction work", path: "/induction" },
+  screen_cvs: { title: "Recruitment", path: "/recruitment" },
+  panel_assigned: { title: "Interviews", path: "/interviews" },
+  publish_notes: { title: "Interviews", path: "/interviews" },
+  review_results: { title: "Interviews", path: "/interviews" },
+  final_assessments: { title: "Applicants", path: "/applicants" },
+  offer_updates: { title: "Applicants", path: "/applicants" },
+};
+const totalRows = () => sql<number>`count(*) over ()`.mapWith(Number);
+const inductionItem = (id: number): EmailRenderItem => ({
+  title: `Outstanding induction work — Induction #${id}`,
+  path: `/induction/${id}`,
+});
+function inductionItems(
+  tx: BusinessTransaction,
+  employeeId: number,
+  id?: number
+): Promise<TaskItem[]> {
+  return listInductionWork(tx, employeeId, id).then((rows) =>
+    rows.map((row) => ({
+      task: { type: "induction_work", key: String(row.id), recipientId: employeeId },
+      item: inductionItem(row.id),
+    }))
+  );
+}
 async function currentTaskItems(
   tx: NotificationTransaction,
   scope: OrgScopeSnapshot,
   type: EmailEventType,
   now: Date,
   targetId?: number,
-  assignmentId?: number
+  assignmentId?: number,
+  sampleLimit?: number
 ): Promise<TaskItem[]> {
   const predicate = and(
     notificationScopePredicate(scope, type),
@@ -109,16 +153,25 @@ async function currentTaskItems(
   });
   if (type === "screen_cvs" || type === "final_assessments") {
     // RAR-grouped tasks are distinct from per-application offer updates.
-    const rows = await tx
+    const query = tx
       .selectDistinct({ id: rars.id })
       .from(rarApplicants)
       .innerJoin(rars, eq(rarApplicants.rarId, rars.id))
       .innerJoin(workflowStates, eq(rarApplicants.workflowStateId, workflowStates.id))
       .leftJoin(rarStatuses, eq(rars.statusId, rarStatuses.id))
-      .where(and(predicate, targetId === undefined ? undefined : eq(rars.id, targetId)))
-      .orderBy(asc(rars.id));
+      .where(and(predicate, targetId === undefined ? undefined : eq(rars.id, targetId)));
+    const refs = query.as("rar_refs");
+    const rows =
+      sampleLimit === undefined
+        ? await query.orderBy(asc(rars.id))
+        : await tx
+            .select({ id: refs.id, total: totalRows() })
+            .from(refs)
+            .orderBy(asc(refs.id))
+            .limit(sampleLimit);
     return rows.map((row) => ({
       task: task(row.id),
+      ...("total" in row ? { total: Number(row.total) } : {}),
       item: {
         title: `${type === "screen_cvs" ? "CVs to screen" : "Final assessments"} - RAR #${row.id}`,
         path: type === "screen_cvs" ? `/rar/${row.id}` : `/final-assessments/${row.id}`,
@@ -126,22 +179,33 @@ async function currentTaskItems(
     }));
   }
   if (type === "offer_updates") {
-    const rows = await tx
+    const query = tx
       .select({ id: rarApplicants.id })
       .from(rarApplicants)
       .innerJoin(rars, eq(rarApplicants.rarId, rars.id))
-      .where(and(predicate, targetId === undefined ? undefined : eq(rarApplicants.id, targetId)))
-      .orderBy(asc(rarApplicants.id));
+      .where(and(predicate, targetId === undefined ? undefined : eq(rarApplicants.id, targetId)));
+    const refs = query.as("offer_refs");
+    const rows =
+      sampleLimit === undefined
+        ? await query.orderBy(asc(rarApplicants.id))
+        : await tx
+            .select({ id: refs.id, total: totalRows() })
+            .from(refs)
+            .orderBy(asc(refs.id))
+            .limit(sampleLimit);
     return rows.map((row) => ({
       task: task(row.id),
+      ...("total" in row ? { total: Number(row.total) } : {}),
       item: { title: `Offer update - Application #${row.id}`, path: `/offers/${row.id}` },
     }));
   }
-  const rows = await tx
+  const query = tx
     .selectDistinct({
       id: interviews.id,
-      assignmentId: interviewPanelMembers.id,
-      applicationId: rarApplicants.id,
+      assignmentId: sql<number | null>`${interviewPanelMembers.id}`
+        .mapWith(Number)
+        .as("assignment_id"),
+      applicationId: sql<number>`${rarApplicants.id}`.mapWith(Number).as("application_id"),
       interviewType: interviewTypes.name,
     })
     .from(interviews)
@@ -161,8 +225,22 @@ async function currentTaskItems(
         targetId === undefined ? undefined : eq(interviews.id, targetId),
         assignmentId === undefined ? undefined : eq(interviewPanelMembers.id, assignmentId)
       )
-    )
-    .orderBy(asc(interviews.id));
+    );
+  const refs = query.as("interview_refs");
+  const rows =
+    sampleLimit === undefined
+      ? await query.orderBy(asc(interviews.id))
+      : await tx
+          .select({
+            id: refs.id,
+            assignmentId: refs.assignmentId,
+            applicationId: refs.applicationId,
+            interviewType: refs.interviewType,
+            total: totalRows(),
+          })
+          .from(refs)
+          .orderBy(asc(refs.id))
+          .limit(sampleLimit);
   const title =
     type === "panel_assigned"
       ? "Interview assignment"
@@ -174,6 +252,7 @@ async function currentTaskItems(
       ? []
       : [
           {
+            ...("total" in row ? { total: Number(row.total) } : {}),
             task: {
               ...task(row.id),
               key: type === "panel_assigned" ? `${row.id}:${row.assignmentId}` : String(row.id),
@@ -226,11 +305,63 @@ export function createNotificationDomain(
           const now = clock();
           for (const person of await recipients(tx, type)) {
             if (!person.namecode || !person.email || !validMailbox(person.email)) continue;
+            if (type === "induction_work") {
+              for (const { task } of await inductionItems(tx, person.id)) tasks.push(task);
+              continue;
+            }
             const scope = await loadOrganisationScope(tx, person.namecode);
             if (scope.actorEmployeeId !== person.id) continue;
-            tasks.push(...(await currentTaskItems(tx, scope, type, now)).map((row) => row.task));
+            for (const { task } of await currentTaskItems(tx, scope, type, now)) tasks.push(task);
           }
           return tasks;
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" }
+      );
+    },
+    async revalidateDigest(recipientId, types) {
+      if (!Number.isSafeInteger(recipientId) || recipientId < 1 || recipientId > 4294967295)
+        return null;
+      return database.transaction(
+        async (tx) => {
+          const items: EmailRenderItem[] = [];
+          const overflow = new Map<string, EmailRenderItem>();
+          let total = 0;
+          let recipient: RevalidatedEmailTask["recipient"] | undefined;
+          const now = clock();
+          for (const type of new Set(types)) {
+            if (!EVENT_TYPES.includes(type)) continue;
+            const [person] = await recipients(tx, type, recipientId);
+            if (!person?.namecode || !person.email || !validMailbox(person.email)) continue;
+            const scope = await loadOrganisationScope(tx, person.namecode);
+            if (scope.actorEmployeeId !== person.id) continue;
+            // Once the display is full, still fetch one row to obtain the full type count.
+            const remaining = EMAIL_ITEM_LIMIT - items.length;
+            const limit = Math.max(1, remaining);
+            const rows =
+              type === "induction_work"
+                ? (await sampleInductionWork(tx, person.id, limit)).map(({ id, total }) => ({
+                    item: inductionItem(id),
+                    total,
+                  }))
+                : await currentTaskItems(tx, scope, type, now, undefined, undefined, limit);
+            if (!rows.length) continue;
+            const count = rows[0]!.total!;
+            total += count;
+            if (count > remaining) {
+              const area = digestWorkAreas[type];
+              overflow.set(area.path, area);
+            }
+            items.push(...rows.slice(0, remaining).map(({ item }) => item));
+            recipient ??= {
+              id: person.id,
+              name: `${person.firstName} ${person.lastName}`.trim(),
+              email: person.email,
+              active: true,
+            };
+          }
+          return recipient
+            ? { recipient, items, total, overflowLinks: [...overflow.values()] }
+            : null;
         },
         { isolationLevel: "repeatable read", accessMode: "read only" }
       );
@@ -252,14 +383,17 @@ export function createNotificationDomain(
           if (!person?.namecode || !person.email || !validMailbox(person.email)) return null;
           const scope = await loadOrganisationScope(tx, person.namecode);
           if (scope.actorEmployeeId !== person.id) return null;
-          const [current] = await currentTaskItems(
-            tx,
-            scope,
-            task.type,
-            clock(),
-            identity.id,
-            identity.assignmentId
-          );
+          const [current] =
+            task.type === "induction_work"
+              ? await inductionItems(tx, person.id, identity.id)
+              : await currentTaskItems(
+                  tx,
+                  scope,
+                  task.type,
+                  clock(),
+                  identity.id,
+                  identity.assignmentId
+                );
           return current
             ? {
                 recipient: {
@@ -286,7 +420,13 @@ export function createPushTaskDomain(
   const clock = options.clock ?? (() => new Date());
   const validRecipientId = (id: number) => Number.isInteger(id) && id > 0 && id <= 4294967295;
   return {
+    readInductionWork(employeeId, session) {
+      const reader = session.workReader?.();
+      if (!reader) throw new Error("Induction activation requires a transaction-bound reader");
+      return listInductionWork(reader, employeeId);
+    },
     readTasks(recipientId, type): Promise<EmailTask[]> {
+      if (type === "induction_work") return Promise.resolve([]);
       if (!validRecipientId(recipientId) || !EVENT_TYPES.includes(type)) return Promise.resolve([]);
       return database.transaction(
         async (tx) => {
@@ -306,6 +446,20 @@ export function createPushTaskDomain(
         typeof task.key !== "string"
       )
         return Promise.resolve(null);
+      if (task.type === "induction_work") {
+        const match = /^([1-9][0-9]{0,9}):([1-9][0-9]{0,9}):[a-f0-9-]{36}$/.exec(task.key);
+        if (!match || Number(match[1]) > 4294967295 || Number(match[2]) > 4294967295)
+          return Promise.resolve(null);
+        return database.transaction(
+          async (tx) => {
+            const [work] = await listInductionWork(tx, task.recipientId, Number(match[1]));
+            return work?.workRevision === Number(match[2])
+              ? { path: `/induction/${work.id}` }
+              : null;
+          },
+          { isolationLevel: "repeatable read", accessMode: "read only" }
+        );
+      }
       const identity = taskIdentity(task.type, task.key);
       if (!identity) return Promise.resolve(null);
       return database.transaction(

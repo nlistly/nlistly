@@ -148,15 +148,14 @@
       <v-card variant="outlined">
         <v-card-text class="role-intro">
           <p>
-            nlistly uses four security roles arranged as a strict hierarchy: each role includes
-            every right of the roles below it. These rights are fixed by the application, so they
-            can be viewed here but not changed. Administrators assign employee security roles in the
-            Employee access tab on this page.
+            Each employee has at most one security role. Recruiter and Induction coordinator are
+            separate roles with different rights. Rights are fixed by the application;
+            administrators assign roles in the Employee access tab.
           </p>
           <p class="mt-3">
-            Capability adds no LDAP security groups. All four app roles can access the workspace;
-            this requires an active employee record matching the signed-in account and an assigned
-            app role. Additional authority comes from an assignment or appointment, not a higher
+            Capability adds no LDAP security groups. All app roles can access the workspace; this
+            requires an active employee record matching the signed-in account and an assigned app
+            role. Additional authority comes from an assignment or appointment, not a higher
             security role.
           </p>
           <ul class="mt-3 pl-5">
@@ -195,7 +194,7 @@
           <thead>
             <tr>
               <th class="text-left" style="width: 42%"></th>
-              <th v-for="(role, i) in roles" :key="role" class="role-cell text-center">
+              <th v-for="role in roles" :key="role" class="role-cell text-center">
                 <div class="d-flex align-center justify-center ga-2">
                   <v-icon :icon="roleIcons[role]" />
                   <span class="font-weight-bold">{{ roleLabels[role] }}</span>
@@ -203,9 +202,6 @@
                     {{ rolePermissions[role].length }}
                     {{ rolePermissions[role].length === 1 ? "right" : "rights" }}
                   </v-chip>
-                </div>
-                <div class="role-cell-privilege text-body-small text-medium-emphasis">
-                  {{ privilegeLabel(i) }}
                 </div>
               </th>
             </tr>
@@ -290,14 +286,19 @@
               no recruitment or management abilities are added.
             </li>
             <li>
+              <strong>Induction coordinator:</strong>
+              induction access is limited to explicitly granted departments. Their own department
+              and reporting line do not grant induction access.
+            </li>
+            <li>
               <strong>Recruiter:</strong>
               recruitment records, scheduling, eligible panellists and reporting across the granted
               departments, not just assigned RARs.
             </li>
             <li>
               <strong>Manager:</strong>
-              Recruiter abilities plus permitted employee, team, question-bank and interview-review
-              management. Existing target and workflow restrictions still apply.
+              Recruiter abilities plus permitted induction, employee, team, question-bank and
+              interview-review management. Existing target and workflow restrictions still apply.
             </li>
             <li>
               <strong>Administrator:</strong>
@@ -699,6 +700,7 @@ const roles = [...roleOrder];
 
 const roleLabels: Record<SecurityRole, string> = {
   user: "User",
+  induction: "Induction coordinator",
   recruiter: "Recruiter",
   manager: "Manager",
   admin: "Admin",
@@ -706,6 +708,7 @@ const roleLabels: Record<SecurityRole, string> = {
 
 const roleIcons: Record<SecurityRole, string> = {
   user: "mdi-account-outline",
+  induction: "mdi-clipboard-check-outline",
   recruiter: "mdi-account-search-outline",
   manager: "mdi-account-group-outline",
   admin: "mdi-shield-account-outline",
@@ -725,6 +728,7 @@ const permissions: Permission[] = [
   "manage:rar",
   "manage:applicants",
   "manage:interviews",
+  "manage:induction",
   "manage:people",
   "manage:question-bank",
   "manage:review-decisions",
@@ -734,13 +738,6 @@ const permissions: Permission[] = [
   "manage:settings",
   "manage:security",
 ];
-function privilegeLabel(index: number): string {
-  const total = roles.length;
-  if (index === 0) return "Least privileged";
-  if (index === total - 1) return "Most privileged";
-  return `Privilege ${index + 1} of ${total}`;
-}
-
 const permissionLabels: Record<Permission, string> = {
   "view:teams": "View basic teams across departments",
   "manage:teams": "Create, edit and delete teams within department scope",
@@ -755,6 +752,7 @@ const permissionLabels: Record<Permission, string> = {
   "manage:rar": "Manage recruitment requests",
   "manage:applicants": "Manage applicants and applications",
   "manage:interviews": "Schedule and edit interviews",
+  "manage:induction": "Manage inductions within scope",
   "manage:people": "Manage employees",
   "manage:question-bank": "Manage the question bank",
   "manage:review-decisions": "Review interview decisions",
@@ -773,10 +771,6 @@ const permissionLabels: Record<Permission, string> = {
 
 .role-cell {
   vertical-align: middle;
-}
-
-.role-cell-privilege {
-  margin-top: 2px;
 }
 
 .perm-dash {

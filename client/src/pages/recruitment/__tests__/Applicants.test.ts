@@ -129,7 +129,7 @@ async function mountPage(
   await router.isReady();
   const wrapper = mount(
     { template: "<router-view />" },
-    { global: { plugins: [router], stubs: STUBS } }
+    { global: { plugins: [router], stubs: { ...STUBS, "v-autocomplete": STUBS["v-select"] } } }
   );
   await flushPromises();
   const click = async (label: string) => {
@@ -335,6 +335,14 @@ describe("Applicants", () => {
     expect(calls).toHaveLength(0);
     expect(router.currentRoute.value.path).toBe("/");
     expect(wrapper.find("table").exists()).toBe(false);
+  });
+  it("hides linking even when the linked employee identity is not visible", async () => {
+    const { wrapper, click } = await mountPage("manager", {
+      ...candidate({ employeeId: null, availableForEmployeeLink: false }),
+      applications: [],
+    });
+    await click("Details");
+    expect(wrapper.find('[data-test="employee-action"]').exists()).toBe(false);
   });
   it("protects an employee-linked identity from deletion even without applications", async () => {
     const { wrapper, click } = await mountPage("manager", {

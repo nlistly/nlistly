@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EmailDatabase } from "../store.js";
-import { readEmailConfig } from "../transport.js";
-import { defaultEvent } from "../settings.js";
+import { createRecruitmentPostgresFixture } from "../../__tests__/fixtures/recruitmentPostgres.js";
+import { createPostgresEmailDatabase, type EmailDatabase } from "../store.js";
+import { readEmailConfig, type SmtpMessage } from "../transport.js";
+import { defaultEvent, defaultTemplate } from "../settings.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -124,4 +125,93 @@ describe("notification application composition", () => {
     await application.stop();
     expect(transport.close).toHaveBeenCalledTimes(1);
   });
+  const postgresUrl = process.env.POSTGRES_TEST_DATABASE_URL;
+  it.skipIf(!postgresUrl).each([true, false])(
+    "dispatches through the real loop or retries a compact digest (reader present: %s)",
+    async (withReader) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2030-01-01T09:00:00Z"));
+      const { createNotificationApplication } = await import("../application.js");
+      const fixture = await createRecruitmentPostgresFixture(postgresUrl!);
+      try {
+        await fixture.pool.query(
+          `INSERT INTO employees (id,"firstName","lastName") VALUES (5,'Fictional','Operator')`
+        );
+        await fixture.pool.query(
+          "INSERT INTO email_settings (setting_key,value,version,updated_by_employee_id,updated_at) VALUES ('induction_work',$1,1,5,$3),('template',$2,1,5,$3)",
+          [
+            JSON.stringify({ ...defaultEvent("induction_work"), enabled: true }),
+            JSON.stringify({
+              ...defaultTemplate(),
+              digest: { cadence: "daily", time: "09:00", weekday: 1 },
+            }),
+            new Date(),
+          ]
+        );
+        const send = vi.fn(async (_message: SmtpMessage) => ({ state: "accepted" as const }));
+        const revalidateDigest = vi.fn(async () => ({
+          recipient: {
+            id: 5,
+            name: "Fictional Operator",
+            email: "operator@example.invalid",
+            active: true,
+          },
+          items: Array.from({ length: 100 }, (_, i) => ({
+            title: `Induction ${i + 1}`,
+            path: `/induction/${i + 1}`,
+          })),
+          total: 5001,
+          overflowLinks: [{ title: "Induction work", path: "/induction" }],
+        }));
+        const application = createNotificationApplication({
+          config: { ...readEmailConfig({}), mode: "live" },
+          database: createPostgresEmailDatabase(fixture.pool),
+          domain: {
+            readTasks: async () =>
+              Array.from({ length: 5001 }, (_, i) => ({
+                type: "induction_work",
+                recipientId: 5,
+                key: String(i + 1),
+              })),
+            revalidate: async () => null,
+            ...(withReader ? { revalidateDigest } : {}),
+          },
+          getTimeZone: async () => "UTC",
+          transport: { send, close: vi.fn() },
+        });
+        try {
+          application.start();
+          const rows = await vi.waitFor(async () => {
+            const result = await fixture.pool.query("SELECT state,reason,tasks FROM email_outbox");
+            expect(result.rows).toHaveLength(1);
+            expect(result.rows[0]?.state).toMatch(/^(accepted|retry)$/);
+            return result.rows;
+          });
+          expect(rows[0]?.tasks).toHaveLength(1);
+          expect(rows[0]).toMatchObject(
+            withReader
+              ? { state: "accepted", reason: null }
+              : { state: "retry", reason: "revalidation_unavailable" }
+          );
+          if (withReader) {
+            expect(revalidateDigest).toHaveBeenCalledExactlyOnceWith(5, ["induction_work"]);
+            expect(send).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({
+                to: "operator@example.invalid",
+                subject: expect.stringContaining("5001 item(s)"),
+                text: expect.stringContaining("4901 more item(s)"),
+              })
+            );
+          } else {
+            expect(send).not.toHaveBeenCalled();
+          }
+        } finally {
+          await application.stop();
+        }
+      } finally {
+        await fixture.cleanup();
+      }
+    },
+    30_000
+  );
 });

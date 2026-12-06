@@ -22,6 +22,7 @@ import { operationalPanelIdentityPredicate } from "../scope/operationalScope.js"
 import { offerResponsibilityPredicate, offerUpdatesPredicate } from "./offerTasks.js";
 
 export const notificationMinimumRole: Record<EmailEventType, SecurityRole> = {
+  induction_work: "induction",
   screen_cvs: "recruiter",
   review_results: "manager",
   final_assessments: "manager",
@@ -77,6 +78,8 @@ export function reviewResultsPredicate(): SQL {
  * subscribes an employee to another person's work. Apply before aggregation. */
 export function notificationResponsibilityPredicate(type: EmailEventType, employeeId: number): SQL {
   switch (type) {
+    case "induction_work":
+      return sql`false`;
     case "offer_updates":
       return offerResponsibilityPredicate(employeeId);
     case "screen_cvs":
@@ -95,6 +98,8 @@ export function notificationOutstandingPredicate(
   now: Date
 ): SQL {
   switch (type) {
+    case "induction_work":
+      return sql`false`;
     case "offer_updates":
       return offerUpdatesPredicate(employeeId);
     case "screen_cvs":
@@ -113,6 +118,8 @@ export function notificationOutstandingPredicate(
  * this never loads a company-wide employee payload or infers an owner. */
 export function notificationCandidatePredicate(type: EmailEventType): SQL {
   switch (type) {
+    case "induction_work":
+      return sql`false`;
     case "offer_updates":
       return sql`exists (select 1 from ${rars} where ${rars.hiringManagerEmployeeId} = ${employees.id}) or exists (select 1 from ${rarRecruiters} where ${rarRecruiters.employeeId} = ${employees.id})`;
     case "screen_cvs":
@@ -126,6 +133,7 @@ export function notificationCandidatePredicate(type: EmailEventType): SQL {
   }
 }
 export function notificationScopePredicate(scope: OrgScopeSnapshot, type: EmailEventType): SQL {
+  if (type === "induction_work") return sql`false`;
   const managed = rarScopePredicate(scope);
   // Current own-panel membership is a narrow interview workflow exception,
   // never a grant to browse its RAR, department, profiles or other interviews.

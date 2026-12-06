@@ -14,12 +14,14 @@ const eventTitles: Record<PushEventType, string> = {
   review_results: "Review results",
   final_assessments: "Final assessments",
   offer_updates: "Offer updates",
+  induction_work: "Outstanding induction work",
 };
 export const pushEventOptions = PUSH_EVENT_TYPES.map((value) => ({
   value,
   title: eventTitles[value],
 }));
-const defaultEvents = () => [...PUSH_EVENT_TYPES];
+const defaultEvents = (): PushEventType[] =>
+  PUSH_EVENT_TYPES.filter((type) => type !== "induction_work");
 let lifecycleGeneration = 0;
 // The queue orders controllers here; Web Locks also order other same-origin
 // documents sharing the native PushManager subscription.

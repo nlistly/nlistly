@@ -4643,7 +4643,7 @@ describe("employees edit & delete authority", () => {
     expect(response.body.firstName).toBe("Edited");
   });
 
-  it.each(["recruiter", "manager", "admin"] as SecurityRole[])(
+  it.each(["recruiter", "induction", "manager", "admin"] as SecurityRole[])(
     "refuses a manager editing a %s record",
     async (targetRole) => {
       const { agent, employeeStore, subjectId } = await agentWith("manager");
@@ -5715,7 +5715,7 @@ describe("security role authorization", () => {
     expect(own.body.error).toMatch(/your own employee record/i);
   });
 
-  it("lets an admin assign a security role to an employee", async () => {
+  it.each(["recruiter", "induction"])("lets an admin assign %s to an employee", async (role) => {
     const employeeStore = createFakeEmployeeStore();
     const created = await employeeStore.create(
       {
@@ -5739,8 +5739,9 @@ describe("security role authorization", () => {
     await agent.post("/api/auth/login").send({ username: "admin", password: "secret" });
     const response = await agent
       .patch(`/api/employees/${(created as { id: number }).id}/security-role`)
-      .send({ securityRole: "recruiter" });
+      .send({ securityRole: role });
     expect(response.status).toBe(200);
+    expect(response.body.securityRole).toBe(role);
   });
 
   it("blocks a non-admin from assigning a security role", async () => {
@@ -5863,21 +5864,26 @@ describe("security role authorization", () => {
     expect(response.status).toBe(400);
   });
 
-  it("reports the role in /api/auth/me instead of isAdmin", async () => {
+  it.each(["recruiter", "induction"] as const)("reports %s in /api/auth/me", async (role) => {
     const employeeStore = createFakeEmployeeStore();
     const agent = request.agent(
       createApp({
         organisationStore: delegatedSdgScopeFixture(),
         authenticate: authenticatedUser,
         employeeStore,
-        roleLookup: roleLookupFor("recruiter"),
+        roleLookup: roleLookupFor(role),
       })
     );
     await agent.post("/api/auth/login").send({ username: "jdoe", password: "secret" });
     const response = await agent.get("/api/auth/me");
     expect(response.status).toBe(200);
-    expect(response.body.role).toBe("recruiter");
+    expect(response.body.role).toBe(role);
     expect(response.body.isAdmin).toBeUndefined();
+    if (role === "induction") {
+      await agent.get("/api/rars").expect(403);
+      await agent.get("/api/employees").expect(403);
+      await agent.get("/api/admin/menu/reset-context").expect(403);
+    }
   });
 
   it("lets a manager create an employee", async () => {
@@ -6694,14 +6700,14 @@ describe("home-action routes", () => {
             label: "Upcoming interviews",
             icon: "mdi-calendar-clock-outline",
             count: 1,
-            minRole: "user" as SecurityRole,
+            minRole: "user" as const,
           },
           {
             id: "publish-notes",
             label: "Notes to publish",
             icon: "mdi-note-edit-outline",
             count: 0,
-            minRole: "user" as SecurityRole,
+            minRole: "user" as const,
           },
         ],
       };

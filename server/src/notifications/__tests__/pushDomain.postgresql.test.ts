@@ -19,15 +19,17 @@ vi.mock("dotenv", () => {
 const url = process.env.POSTGRES_TEST_DATABASE_URL;
 const clock = () => new Date("2026-11-12T00:00:00Z");
 // Offer updates have separate real-engine coverage in offers.postgresql.test.ts.
-const legacyTypes = EMAIL_EVENT_TYPES.filter((type) => type !== "offer_updates");
-const targets: Record<Exclude<EmailEventType, "offer_updates">, EmailTask> = {
+const legacyTypes = EMAIL_EVENT_TYPES.filter(
+  (type) => type !== "offer_updates" && type !== "induction_work"
+);
+const targets: Record<Exclude<EmailEventType, "offer_updates" | "induction_work">, EmailTask> = {
   screen_cvs: { type: "screen_cvs", key: "10", recipientId: 1 },
   panel_assigned: { type: "panel_assigned", key: "20:30", recipientId: 3 },
   publish_notes: { type: "publish_notes", key: "21", recipientId: 3 },
   review_results: { type: "review_results", key: "22", recipientId: 2 },
   final_assessments: { type: "final_assessments", key: "10", recipientId: 2 },
 };
-const paths: Record<EmailEventType, string> = {
+const paths: Record<Exclude<EmailEventType, "induction_work">, string> = {
   screen_cvs: "/rar/10",
   panel_assigned: "/interviews/20",
   publish_notes: "/interviews/21",
@@ -357,6 +359,22 @@ describe.skipIf(!url)("push task authority on explicit owned PostgreSQL 18", () 
         path: paths[type],
       });
     }
+  });
+
+  it("keeps assigned panel work for induction coordinators without granting recruitment management tasks", async () => {
+    await f.database
+      .update(s.employees)
+      .set({ securityRole: "induction" })
+      .where(eq(s.employees.id, 3));
+    await f.database.insert(s.rarRecruiters).values({ rarId: 10, employeeId: 3 });
+    const mail = createNotificationDomain(database, { clock });
+    for (const type of ["panel_assigned", "publish_notes"] as const) {
+      expect(await service.readTasks(3, type)).toContainEqual(targets[type]);
+      expect(await mail.readTasks(type)).toContainEqual(targets[type]);
+      expect(await mail.revalidate(targets[type])).not.toBeNull();
+    }
+    expect(await service.readTasks(3, "screen_cvs")).toEqual([]);
+    expect((await mail.readTasks("screen_cvs")).some((task) => task.recipientId === 3)).toBe(false);
   });
 
   it("keeps own cross-department panel tasks separate from RAR scope and another panel", async () => {

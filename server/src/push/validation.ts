@@ -1,5 +1,5 @@
 import { ECDH } from "node:crypto";
-import { EMAIL_EVENT_TYPES, type EmailEventType } from "@nlistly/shared";
+import { PUSH_EVENT_TYPES, type EmailEventType } from "@nlistly/shared";
 import { canonicalBase64Url } from "./config.js";
 import { PushError } from "./errors.js";
 import type { BrowserSubscription } from "./store.js";
@@ -36,9 +36,9 @@ export function validatePushEndpoint(value: unknown): string {
 export function validatePushEvents(value: unknown): EmailEventType[] {
   if (
     !Array.isArray(value) ||
-    value.length > EMAIL_EVENT_TYPES.length ||
+    value.length > PUSH_EVENT_TYPES.length ||
     new Set(value).size !== value.length ||
-    value.some((event: unknown) => !EMAIL_EVENT_TYPES.includes(event as EmailEventType))
+    value.some((event: unknown) => !PUSH_EVENT_TYPES.includes(event as EmailEventType))
   )
     invalid();
   return [...value] as EmailEventType[];

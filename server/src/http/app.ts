@@ -28,6 +28,7 @@ import type {
 import {
   APPLICANT_NOTE_MAX_LENGTH,
   canEditEmployee,
+  isSecurityRole,
   checkBookingWindow,
   DEFAULT_TIME_ZONE,
   hasPermission,
@@ -58,6 +59,9 @@ import { organisationRoutes } from "../features/organisation/organisationRoutes.
 import { createTeamStore, type TeamStore } from "../db/organisation/teams.js";
 import { teamRoutes } from "../features/organisation/teamRoutes.js";
 import { withOperationalScope } from "../db/scope/operationalScope.js";
+import { createInductionStore, type InductionStore } from "../db/induction/store.js";
+import { inductionRoutes } from "../features/induction/routes.js";
+import { inductionAdminRoutes } from "../features/induction/adminRoutes.js";
 import { createRarStore, type RarStore } from "../db/recruitment/rars.js";
 import { normalizeRequisitionReference } from "../features/recruitment/requisitionIdentity.js";
 import {
@@ -197,6 +201,7 @@ export type AppOptions = {
   push?: PushApplication;
   authenticate?: RequestHandler;
   sessionStore?: session.Store;
+  inductionStore?: InductionStore;
   authenticationLimits?: AuthenticationLimits;
   databaseCheck?: () => Promise<boolean>;
   organisationStore?: Partial<OrganisationStore> &
@@ -557,12 +562,14 @@ export function createApp(options: AppOptions = {}) {
     }
     const profile = request.user as LdapProfile;
 
+    // Navigation may upgrade a legacy settings row in its own write transaction.
     // Private readers authorise their full projection with current locking reads
     // and recheck participants/appointments after waits. An outer snapshot would
     // weaken revocation or mix transactions.
     if (
       (request.method === "GET" || request.method === "HEAD") &&
-      (/^\/capability\/reviews\/[^/]+\/actions$/.test(routePath) ||
+      (routePath === "/navigation" ||
+        /^\/capability\/reviews\/[^/]+\/actions$/.test(routePath) ||
         /^\/capability\/competencies\/[^/]+\/frameworks$/.test(routePath))
     ) {
       next();
@@ -713,6 +720,20 @@ export function createApp(options: AppOptions = {}) {
       username: adminUser,
       readSnapshot: (username, action) => organisationStore.readSnapshot(username, action),
     })
+  );
+
+  const inductionStore = options.inductionStore ?? createInductionStore();
+  app.use(
+    "/api/induction",
+    requireAuthentication,
+    requirePermissions("manage:induction"),
+    inductionRoutes(inductionStore, adminUser)
+  );
+  app.use(
+    "/api/admin/induction",
+    requireAuthentication,
+    requirePermissions("manage:settings"),
+    inductionAdminRoutes(inductionStore, adminUser)
   );
 
   const feedbackStore = options.feedbackStore ?? createFeedbackStore();
@@ -2598,7 +2619,8 @@ export function createApp(options: AppOptions = {}) {
         const input = validateSecurityRoleInput(request.body);
         if (!input) {
           response.status(400).json({
-            error: "A valid security role (user, recruiter, manager, or admin) is required.",
+            error:
+              "A valid security role (user, recruiter, induction, manager, or admin) is required.",
           });
           return;
         }
@@ -4217,7 +4239,7 @@ function validateSecurityRoleInput(value: unknown): SecurityRoleInput | undefine
   const role = (value as Record<string, unknown>).securityRole;
   // Explicit null revokes app access; it is not an invalid or default user role.
   if (role === null) return { securityRole: null };
-  if (role !== "user" && role !== "recruiter" && role !== "manager" && role !== "admin") return;
+  if (!isSecurityRole(role)) return;
   return { securityRole: role };
 }
 

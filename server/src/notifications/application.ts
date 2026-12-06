@@ -2,7 +2,11 @@ import type { NotificationRouteDependencies } from "./notificationRoutes.js";
 import { createEmailStore, type EmailDatabase } from "./store.js";
 import { createEmailAdminStore } from "./settingsStore.js";
 import { createEmailScheduler, type EmailSchedulerDependencies } from "./scheduler.js";
-import { createEmailWorker, type EmailTaskRevalidator } from "./worker.js";
+import {
+  createEmailWorker,
+  type EmailDigestRevalidator,
+  type EmailTaskRevalidator,
+} from "./worker.js";
 import { createSmtpService, type EmailConfig, type EmailTransport } from "./transport.js";
 import { createNotificationLoop } from "./runtime.js";
 
@@ -13,7 +17,11 @@ export type NotificationApplicationRoutes = Pick<
 export interface NotificationApplicationDependencies {
   config: EmailConfig;
   database: EmailDatabase;
-  domain: { readTasks: EmailSchedulerDependencies["readTasks"]; revalidate: EmailTaskRevalidator };
+  domain: {
+    readTasks: EmailSchedulerDependencies["readTasks"];
+    revalidate: EmailTaskRevalidator;
+    revalidateDigest?: EmailDigestRevalidator;
+  };
   getTimeZone(): Promise<string>;
   transport?: EmailTransport;
   onFailure?: (operation: "schedule" | "worker") => void;
@@ -48,6 +56,7 @@ export function createNotificationApplication(
     transport,
     loadSettings,
     revalidate: (task) => deps.domain.revalidate(task),
+    revalidateDigest: deps.domain.revalidateDigest?.bind(deps.domain),
   });
   const loop = createNotificationLoop({
     mode: deps.config.mode,

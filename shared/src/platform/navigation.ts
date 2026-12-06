@@ -25,6 +25,13 @@ export const MENU_PAGES: ReadonlyArray<{
   },
   { id: "interviews", title: "Interviews", to: "/interviews", icon: "mdi-calendar-clock-outline" },
   {
+    id: "induction",
+    title: "Induction management",
+    to: "/induction",
+    icon: "mdi-clipboard-check-outline",
+    permission: "manage:induction",
+  },
+  {
     id: "employees",
     title: "Employees",
     to: "/employees",
@@ -123,6 +130,13 @@ export const MENU_PAGES: ReadonlyArray<{
     permission: "manage:settings",
   },
   {
+    id: "induction-settings",
+    title: "Induction settings",
+    to: "/admin/induction",
+    icon: "mdi-clipboard-list-outline",
+    permission: "manage:settings",
+  },
+  {
     id: "roles",
     title: "Roles & permissions",
     to: "/admin/roles",
@@ -174,6 +188,7 @@ const SETTINGS_PAGE_IDS = new Set([
   "questions",
   "admin",
   "capability-settings",
+  "induction-settings",
   "roles",
   "menu",
   "feedback",

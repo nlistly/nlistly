@@ -17,6 +17,8 @@ import { SendFailure } from "../transport.js";
 import { defaultEvent, defaultTemplate } from "../settings.js";
 import type { ClaimedEmail, EmailStore } from "../store.js";
 
+const RECRUITMENT_EVENT_TYPES = EMAIL_EVENT_TYPES.filter((type) => type !== "induction_work");
+
 function burst(people = 1200, types: readonly EmailEventType[] = ["publish_notes"]) {
   const settings: LoadedEmailSettings = {
     timeZone: "Australia/Adelaide",
@@ -232,13 +234,13 @@ describe("bounded serial notification burst draining", () => {
     const people = 1200,
       ratePerMinute = 30,
       budgetMs = 6 * 60 * 60 * 1000;
-    const expectedRows = people * (EMAIL_EVENT_TYPES.length + 1);
+    const expectedRows = people * (RECRUITMENT_EVENT_TYPES.length + 1);
     const idealDrainMs = (expectedRows / ratePerMinute) * 60000;
-    expect(EMAIL_EVENT_TYPES).toHaveLength(6);
+    expect(RECRUITMENT_EVENT_TYPES).toHaveLength(6);
     expect(expectedRows).toBe(8400);
     expect(idealDrainMs).toBe(16800000);
     expect(budgetMs - idealDrainMs).toBe(4800000);
-    const f = burst(people, EMAIL_EVENT_TYPES),
+    const f = burst(people, RECRUITMENT_EVENT_TYPES),
       startedAt = Date.now();
     let nextSlot = startedAt;
     f.send.mockImplementation(async () => {
@@ -257,9 +259,9 @@ describe("bounded serial notification burst draining", () => {
     expect(f.counts()).toEqual({ accepted: expectedRows });
     expect(f.claims).toHaveLength(expectedRows);
     expect(f.send).toHaveBeenCalledTimes(expectedRows);
-    expect(f.revalidate).toHaveBeenCalledTimes(people * EMAIL_EVENT_TYPES.length * 2);
+    expect(f.revalidate).toHaveBeenCalledTimes(people * RECRUITMENT_EVENT_TYPES.length * 2);
     const byEvent = Object.fromEntries(
-      [...EMAIL_EVENT_TYPES, "digest"].map((type) => [
+      [...RECRUITMENT_EVENT_TYPES, "digest"].map((type) => [
         type,
         f.rows.filter((row) => row.eventType === type).length,
       ])
@@ -270,7 +272,7 @@ describe("bounded serial notification burst draining", () => {
         .filter((row) => row.eventType === "digest")
         .every(
           (row) =>
-            row.tasks.length === EMAIL_EVENT_TYPES.length &&
+            row.tasks.length === RECRUITMENT_EVENT_TYPES.length &&
             row.tasks.every((task) => task.recipientId === row.recipientId)
         )
     ).toBe(true);
@@ -291,7 +293,7 @@ describe("bounded serial notification burst draining", () => {
       "EMAIL-LOGIC-002 full scheduled capacity",
       JSON.stringify({
         people,
-        eventTypes: EMAIL_EVENT_TYPES,
+        eventTypes: RECRUITMENT_EVENT_TYPES,
         expectedRows,
         byEvent,
         accepted: f.counts().accepted,

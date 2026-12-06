@@ -22,6 +22,8 @@ import { sql } from "drizzle-orm";
 import { canonicalRequisitionSql } from "../features/recruitment/requisitionIdentity.js";
 export { emailSettings, emailSettingAudit, emailOutbox } from "./emailSchema.js";
 export { pushSubscriptions, pushDeliveries } from "./pushSchema.js";
+export * from "./inductionSchema.js";
+export * from "./inductionPushSchema.js";
 import type {
   AnalyticsBenchmarkSetting,
   AssessmentAnswer,

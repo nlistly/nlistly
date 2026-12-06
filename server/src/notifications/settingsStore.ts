@@ -83,13 +83,15 @@ export function validateEventSetting(type: EmailEventType, input: unknown): Emai
     throw new Error("Invalid event setting");
   if (
     typeof p.cadence !== "string" ||
-    ![
-      "disabled",
-      "daily",
-      "weekly",
-      "digest",
-      ...(type === "panel_assigned" ? ["immediate"] : []),
-    ].includes(p.cadence)
+    (type === "induction_work"
+      ? !["disabled", "digest"].includes(p.cadence)
+      : ![
+          "disabled",
+          "daily",
+          "weekly",
+          "digest",
+          ...(type === "panel_assigned" ? ["immediate"] : []),
+        ].includes(p.cadence))
   )
     throw new Error("Unsupported event cadence");
   const timing = schedule(p);

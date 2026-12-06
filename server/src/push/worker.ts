@@ -1,4 +1,4 @@
-import { EMAIL_EVENT_TYPES } from "@nlistly/shared";
+import { PUSH_EVENT_TYPES } from "@nlistly/shared";
 import type { PushTaskDomain } from "../notifications/domain.js";
 import type { PushStore, StoredPushSubscription } from "./store.js";
 import type { PushTransport } from "./transport.js";
@@ -37,7 +37,8 @@ export function createPushWorker(deps: PushWorkerDependencies) {
           await deps.store.revokeSession(subscription.sessionHash);
           continue;
         }
-        for (const type of EMAIL_EVENT_TYPES) {
+        for (const type of PUSH_EVENT_TYPES) {
+          if (type === "induction_work") continue;
           const tasks = subscription.events.includes(type)
             ? await deps.domain.readTasks(subscription.employeeId, type)
             : [];
@@ -48,13 +49,18 @@ export function createPushWorker(deps: PushWorkerDependencies) {
     async runOnce(): Promise<number> {
       const delivery = await deps.store.claim(clock());
       if (!delivery) return 0;
-      let subscription: StoredPushSubscription | null;
-      try {
-        subscription = await deps.store.currentSubscription(
+      const activationId =
+        delivery.type === "induction_work" ? (delivery.key.split(":")[2] ?? "") : undefined;
+      const currentSubscription = () =>
+        deps.store.currentSubscription(
           delivery.subscriptionId,
           delivery.revision,
-          clock()
+          clock(),
+          activationId
         );
+      let subscription: StoredPushSubscription | null;
+      try {
+        subscription = await currentSubscription();
         if (
           !subscription ||
           !subscription.events.includes(delivery.type) ||
@@ -70,11 +76,7 @@ export function createPushWorker(deps: PushWorkerDependencies) {
         }
         // Scope reads can wait. Recheck the subscription/session immediately
         // before dispatch; already-started network sends cannot be recalled.
-        subscription = await deps.store.currentSubscription(
-          delivery.subscriptionId,
-          delivery.revision,
-          clock()
-        );
+        subscription = await currentSubscription();
         if (
           !subscription ||
           !subscription.events.includes(delivery.type) ||

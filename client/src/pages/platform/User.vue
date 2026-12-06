@@ -52,6 +52,21 @@
           <availability-settings />
         </v-window-item>
         <v-window-item value="notifications">
+          <v-card v-if="canManageInduction" class="mb-4">
+            <v-card-title>Induction email</v-card-title>
+            <v-card-text>
+              <v-switch
+                label="Include my outstanding induction work in email digests"
+                :model-value="inductionEmail"
+                :disabled="inductionEmail === null || preferenceBusy"
+                @update:model-value="saveInductionEmail" />
+              <p>Applies when an administrator enables induction in the organisation digest.</p>
+              <p v-if="preferenceError" role="alert">{{ preferenceError }}</p>
+              <v-btn v-if="preferenceError && inductionEmail === null" @click="loadInductionEmail">
+                Retry
+              </v-btn>
+            </v-card-text>
+          </v-card>
           <notification-settings />
         </v-window-item>
       </v-window>
@@ -60,14 +75,76 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
-import type { ThemeMode, VuetiwatchThemeName } from "@nlistly/shared";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { hasPermission, type ThemeMode, type VuetiwatchThemeName } from "@nlistly/shared";
+import { useCurrentUser } from "@/composables/platform/useCurrentUser";
 import PageHeader from "@/components/common/PageHeader.vue";
 import AvailabilitySettings from "@/components/recruitment/AvailabilitySettings.vue";
 import NotificationSettings from "@/components/platform/NotificationSettings.vue";
 import { useTheme, themeOptions } from "@/composables/platform/useTheme";
 
 const tab = ref<"appearance" | "availability" | "notifications">("appearance");
+const { user, sessionRevision } = useCurrentUser();
+const canManageInduction = computed(() =>
+  hasPermission(user.value?.role ?? null, "manage:induction")
+);
+const inductionEmail = ref<boolean | null>(null);
+const preferenceBusy = ref(false);
+const preferenceError = ref("");
+let preferenceRequest: AbortController | undefined;
+async function readOrSaveInductionEmail(enabled?: boolean) {
+  if (!canManageInduction.value || tab.value !== "notifications") return;
+  preferenceRequest?.abort();
+  const request = new AbortController();
+  preferenceRequest = request;
+  preferenceBusy.value = true;
+  preferenceError.value = "";
+  try {
+    const response = await fetch("/api/induction/preferences/email", {
+      signal: request.signal,
+      ...(enabled === undefined
+        ? {}
+        : {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled }),
+          }),
+    });
+    if (!response.ok) throw new Error("Induction email preference unavailable");
+    const result: unknown = await response.json();
+    if (
+      !result ||
+      typeof result !== "object" ||
+      !("enabled" in result) ||
+      typeof result.enabled !== "boolean"
+    )
+      throw new Error("Invalid induction email preference");
+    if (!request.signal.aborted) inductionEmail.value = result.enabled;
+  } catch {
+    if (!request.signal.aborted)
+      preferenceError.value = "Unable to update induction email preferences.";
+  } finally {
+    if (!request.signal.aborted) preferenceBusy.value = false;
+  }
+}
+const loadInductionEmail = () => readOrSaveInductionEmail();
+function saveInductionEmail(enabled: boolean | null) {
+  if (typeof enabled === "boolean" && !preferenceBusy.value) void readOrSaveInductionEmail(enabled);
+}
+watch(
+  [tab, sessionRevision, canManageInduction],
+  () => {
+    preferenceRequest?.abort();
+    inductionEmail.value = null;
+    preferenceBusy.value = false;
+    preferenceError.value = "";
+  },
+  { flush: "sync" }
+);
+// Session adoption updates the revision and account separately. Invalidate
+// synchronously, then read only after both changes have settled.
+watch([tab, sessionRevision, canManageInduction], () => void loadInductionEmail());
+onBeforeUnmount(() => preferenceRequest?.abort());
 
 // Bind the shared mode so account adoption and OS changes cannot leave a stale picker value.
 const theme = useTheme();

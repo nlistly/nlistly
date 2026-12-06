@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { EmailDelivery, EmailDeliveryState, EmailTask, EmailEventType } from "@nlistly/shared";
 /** Only scalar bindings are needed; results stay unknown until narrowed by the reader. */
 export type EmailSqlValue = string | number | boolean | Date | null;
@@ -9,6 +10,7 @@ export interface EmailSqlResult {
 }
 export interface EmailSqlSession {
   query(text: string, values?: EmailSqlValue[]): Promise<EmailSqlResult>;
+  workReader?(): NodePgDatabase;
 }
 export interface EmailDatabase extends EmailSqlSession {
   transaction<T>(work: (session: EmailSqlSession) => Promise<T>): Promise<T>;
@@ -21,7 +23,10 @@ export function createPostgresEmailDatabase(pool: Pool): EmailDatabase {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        const result = await work(client);
+        const result = await work({
+          query: (text, values) => client.query(text, values),
+          workReader: () => drizzle(client),
+        });
         await client.query("COMMIT");
         return result;
       } catch (error) {

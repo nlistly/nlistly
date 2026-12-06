@@ -3,6 +3,17 @@ import { validateEventSetting, validateTemplate, createEmailAdminStore } from ".
 import type { EmailDatabase } from "../store.js";
 import { defaultEvent, defaultTemplate } from "../settings.js";
 describe("audited email settings", () => {
+  it("registers induction email disabled and rejects standalone delivery", () => {
+    const event = defaultEvent("induction_work");
+    expect(event).toMatchObject({ enabled: false, cadence: "digest" });
+    expect(validateEventSetting("induction_work", { ...event, enabled: true })).toMatchObject({
+      enabled: true,
+      cadence: "digest",
+    });
+    expect(() => validateEventSetting("induction_work", { ...event, cadence: "daily" })).toThrow(
+      "Unsupported event cadence"
+    );
+  });
   it.each([
     ["event", false],
     ["event", true],

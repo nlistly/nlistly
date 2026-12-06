@@ -15,7 +15,14 @@ import type {
   SecurityRole,
   AdminHomeCounts,
 } from "@nlistly/shared";
-import { OFFER_STATE, roleOrder, capabilityHomeActions, adminHomeActions } from "@nlistly/shared";
+import {
+  OFFER_STATE,
+  roleOrder,
+  capabilityHomeActions,
+  adminHomeActions,
+  hasPermission,
+} from "@nlistly/shared";
+import { countInductionWork, listHomeInductionItems } from "../induction/notificationTasks.js";
 import {
   createCapabilityHomeReader,
   type CapabilityHomeReader,
@@ -125,8 +132,10 @@ export const ACTION_MIN_ROLE: Record<HomeActionId, SecurityRole> = {
 };
 
 export function canRoleSeeAction(role: SecurityRole | null, id: string): boolean {
+  if (id === "induction-work") return hasPermission(role, "manage:induction");
   const minRole = ACTION_MIN_ROLE[id as HomeActionId];
   if (!minRole) return false;
+  if (role === "induction") return minRole === "user";
   const roleRank = roleOrder.indexOf(role as SecurityRole);
   const minRank = roleOrder.indexOf(minRole);
   return roleRank !== -1 && minRank !== -1 && roleRank >= minRank;
@@ -587,6 +596,7 @@ export function createHomeActionStore(
   const readAdmin = adminReader ?? (counters ? undefined : createAdminHomeReader());
   const itemReaders = createSqlItemReaders();
   function canSee(role: SecurityRole | null, minRole: SecurityRole): boolean {
+    if (role === "induction") return minRole === "user";
     const roleRank = roleOrder.indexOf(role as SecurityRole);
     const minRank = roleOrder.indexOf(minRole);
     return roleRank !== -1 && minRank !== -1 && roleRank >= minRank;
@@ -730,6 +740,17 @@ export function createHomeActionStore(
               });
           }
       }
+      if (!counters && hasPermission(role, "manage:induction")) {
+        const pending = await countInductionWork(db, employeeId);
+        if (pending)
+          actions.push({
+            id: "induction-work",
+            label: "Outstanding induction work",
+            icon: "mdi-clipboard-check-outline",
+            count: pending,
+            minRole: "induction",
+          });
+      }
       return { role: role ?? "none", actions };
     },
 
@@ -739,6 +760,11 @@ export function createHomeActionStore(
       now = new Date(),
       context = "visible"
     ): Promise<HomeActionItemsResponse> {
+      if (id === "induction-work")
+        return {
+          kind: "induction",
+          items: await listHomeInductionItems(db, employeeId),
+        };
       const reader = itemReaders[id];
       if (!reader) {
         throw new Error(`Unknown action id: ${id}`);

@@ -166,6 +166,7 @@ import type {
   HomeActionApplicantItem,
   HomeActionInterviewItem,
   HomeActionItemsResponse,
+  HomeActionInductionItem,
   HomeActionScheduleItem,
 } from "@nlistly/shared";
 import NoticeMessage from "@/components/common/NoticeMessage.vue";
@@ -257,10 +258,17 @@ const administrationActions = computed(() => {
 });
 const actionGroups = computed<{ label: string; actions: HomeAction[] }[]>(() => {
   const recruitment = actions.value.filter(
-    (action) => !capabilityHomeDestination(action.id) && !adminHomeDestination(action.id)
+    (action) =>
+      action.id !== "induction-work" &&
+      !capabilityHomeDestination(action.id) &&
+      !adminHomeDestination(action.id)
+  );
+  const induction = actions.value.filter(
+    (action) => action.id === "induction-work" && action.count > 0
   );
   return [
     ...(recruitment.length ? [{ label: "Recruitment", actions: recruitment }] : []),
+    ...(induction.length ? [{ label: "Induction", actions: induction }] : []),
     {
       label: "Capability",
       actions: capabilityActions.value,
@@ -291,7 +299,13 @@ function summaryDestination(id: string): string | undefined {
 
 // Only the selected recruitment queue is read; switching preserves its cache.
 const items = ref<
-  Record<string, HomeActionApplicantItem[] | HomeActionInterviewItem[] | HomeActionScheduleItem[]>
+  Record<
+    string,
+    | HomeActionApplicantItem[]
+    | HomeActionInterviewItem[]
+    | HomeActionScheduleItem[]
+    | HomeActionInductionItem[]
+  >
 >({});
 const itemsLoading = ref<Record<string, boolean>>({});
 const itemsError = ref<Record<string, string>>({});

@@ -468,24 +468,53 @@ describe.skipIf(!explicit)("fresh installation on explicitly owned PostgreSQL 18
         const metadata = await installationSchemaMetadata(client, fixture.database);
         type Metadata = Record<string, unknown>[][];
         const expected = structuredClone(manifest.expectedMetadata) as Metadata;
-        const compatibility = JSON.parse(
-          await readFile(
-            new URL("../../../installation/offer-schema-compatibility.json", import.meta.url),
-            "utf8"
-          )
-        ) as { migrations: { before: Metadata; after: Metadata }[] };
-        for (const change of compatibility.migrations) {
-          for (const [index, group] of change.before.entries()) {
-            for (const [offset, before] of group.entries()) {
-              const position = expected[index]!.findIndex(
-                (row) => JSON.stringify(row) === JSON.stringify(before)
-              );
-              expect(position).toBeGreaterThanOrEqual(0);
-              expected[index]![position] = change.after[index]![offset]!;
+        for (const feature of ["offer", "induction"]) {
+          const compatibility = JSON.parse(
+            await readFile(
+              new URL(
+                `../../../installation/${feature}-schema-compatibility.json`,
+                import.meta.url
+              ),
+              "utf8"
+            )
+          ) as { migrations: { before: Metadata; after: Metadata }[] };
+          for (const change of compatibility.migrations) {
+            for (const [index, group] of change.before.entries()) {
+              for (const [offset, before] of group.entries()) {
+                const position = expected[index]!.findIndex(
+                  (row) => JSON.stringify(row) === JSON.stringify(before)
+                );
+                expect(position).toBeGreaterThanOrEqual(0);
+                expected[index]![position] = change.after[index]![offset]!;
+              }
             }
           }
         }
-        const addedRelations = ["offer_events", "offer_events_id_seq", "offer_reads"];
+        const addedRelations = [
+          "induction_categories",
+          "induction_categories_id_seq",
+          "induction_category_versions",
+          "induction_cohorts",
+          "induction_cohorts_id_seq",
+          "induction_email_preferences",
+          "induction_members",
+          "induction_members_id_seq",
+          "induction_notes",
+          "induction_notes_id_seq",
+          "induction_push_activations",
+          "induction_push_receipts",
+          "induction_tasks",
+          "induction_tasks_id_seq",
+          "induction_template_discipline_targets",
+          "induction_template_role_targets",
+          "induction_template_team_targets",
+          "induction_template_versions",
+          "induction_templates",
+          "induction_templates_id_seq",
+          "offer_events",
+          "offer_events_id_seq",
+          "offer_reads",
+        ];
         expect(
           metadata.map((group) =>
             group.filter((row) => !addedRelations.includes(String(row.TABLE_NAME)))

@@ -6,12 +6,18 @@ export const EVENT_TYPES: readonly EmailEventType[] = [
   "review_results",
   "final_assessments",
   "offer_updates",
+  "induction_work",
 ];
+export const DIGEST_CONTENT = {
+  subject: "Your Nlistly work digest - {{count}} item(s)",
+  bodyHtml: "<p>Hello {{recipientName}},</p><p>Your current work:</p>{{items}}",
+};
 export function defaultEvent(type: EmailEventType): EmailEventSetting {
   return {
     type,
     enabled: false,
-    cadence: type === "panel_assigned" ? "immediate" : "daily",
+    cadence:
+      type === "induction_work" ? "digest" : type === "panel_assigned" ? "immediate" : "daily",
     time: "09:00",
     weekday: 1,
     includeInDigest: false,

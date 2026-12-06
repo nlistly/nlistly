@@ -8,7 +8,7 @@ import {
   EmailSettingForbidden,
 } from "./settingsStore.js";
 import { type EmailStore } from "./store.js";
-import { EVENT_TYPES } from "./settings.js";
+import { DIGEST_CONTENT, EVENT_TYPES } from "./settings.js";
 import { renderEmail } from "./templates.js";
 import { nextRun } from "./schedule.js";
 export interface NotificationRouteDependencies {
@@ -114,10 +114,13 @@ export function createNotificationRouter(deps: NotificationRouteDependencies): R
         res.status(400).json({ error: error instanceof Error ? error.message : "Invalid preview" });
         return;
       }
-      const preview = renderEmail(event, template, {
+      const induction = body.type === "induction_work";
+      const preview = renderEmail(induction ? DIGEST_CONTENT : event, template, {
         recipientName: "Alex Example",
-        eventName: body.type.replace(/_/g, " "),
-        items: [{ title: "Fictional recruitment action - no personal data", path: "/" }],
+        eventName: induction ? "digest" : body.type.replace(/_/g, " "),
+        items: induction
+          ? [{ title: "Outstanding induction work — Induction #123", path: "/induction/123" }]
+          : [{ title: "Fictional recruitment action - no personal data", path: "/" }],
         appUrl: deps.services.appUrl,
       });
       res.json({

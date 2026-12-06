@@ -336,6 +336,9 @@ type SchemaCompatibility = { when: number; hash: string; before: Row[][]; after:
 // Pin the reviewed PostgreSQL metadata delta without changing the deployed baseline.
 const OFFER_COMPATIBILITY_WHEN = 1796010600000;
 const OFFER_COMPATIBILITY_HASH = "963f110c34d5ee56615efd7a4fab58e9da523908f05423521402f479d4ff80a6";
+const INDUCTION_COMPATIBILITY_WHEN = 1796352375450;
+const INDUCTION_COMPATIBILITY_HASH =
+  "6ea4aeabce3ea01f472d5710cdf08f637e08f57417329b6e1d8be1e14ac14f61";
 
 export function createInstallationStore(pool: Pool, options?: { assetsDirectory?: string }) {
   const assetsDirectory =
@@ -422,17 +425,33 @@ export function createInstallationStore(pool: Pool, options?: { assetsDirectory?
           !manifest.expectedMetadata[0]?.some((row) => row.TABLE_NAME === "installation_control")
         )
           throw blocked();
-        let compatibility: SchemaCompatibility[] = [];
-        if (files.at(-1)!.folderMillis >= OFFER_COMPATIBILITY_WHEN) {
+        const compatibility: SchemaCompatibility[] = [];
+        for (const required of [
+          {
+            when: OFFER_COMPATIBILITY_WHEN,
+            filename: "offer-schema-compatibility.json",
+            hash: OFFER_COMPATIBILITY_HASH,
+          },
+          {
+            when: INDUCTION_COMPATIBILITY_WHEN,
+            filename: "induction-schema-compatibility.json",
+            hash: INDUCTION_COMPATIBILITY_HASH,
+          },
+        ]) {
+          if (files.at(-1)!.folderMillis < required.when) continue;
           const asset = JSON.parse(
-            await readFile(join(assetsDirectory, "offer-schema-compatibility.json"), "utf8")
-          ) as { format: number; migrations: SchemaCompatibility[] };
-          if (sha256(JSON.stringify(asset)) !== OFFER_COMPATIBILITY_HASH) throw blocked();
-          compatibility = asset.migrations;
-          for (const entry of compatibility) {
-            if (!files.some((file) => file.folderMillis === entry.when && file.hash === entry.hash))
-              throw blocked();
-          }
+            await readFile(join(assetsDirectory, required.filename), "utf8")
+          ) as {
+            format: number;
+            migrations: SchemaCompatibility[];
+          };
+          if (asset.format !== 1 || sha256(JSON.stringify(asset)) !== required.hash)
+            throw blocked();
+          compatibility.push(...asset.migrations);
+        }
+        for (const entry of compatibility) {
+          if (!files.some((file) => file.folderMillis === entry.when && file.hash === entry.hash))
+            throw blocked();
         }
         return { manifest, statements, seeds, compatibility };
       } catch {

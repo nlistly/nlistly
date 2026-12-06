@@ -71,6 +71,11 @@ async function readApplicantProfiles(database: Database, id?: number): Promise<A
       id: applicantProfiles.id,
       firstName: applicantProfiles.firstName,
       lastName: applicantProfiles.lastName,
+      ...(id === undefined
+        ? {}
+        : {
+            availableForEmployeeLink: sql<boolean>`(${applicantProfiles.employeeId} is null and ${operationalProfilePredicate(applicantProfiles.id, true)})`,
+          }),
       employeeId: sql<
         number | null
       >`case when ${operationalEmployeePredicate()} then ${applicantProfiles.employeeId} else null end`.mapWith(

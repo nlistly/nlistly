@@ -5,6 +5,7 @@ export const PUSH_EVENT_TYPES = [
   "review_results",
   "final_assessments",
   "offer_updates",
+  "induction_work",
 ] as const;
 
 export type PushEventType = (typeof PUSH_EVENT_TYPES)[number];

@@ -40,6 +40,30 @@ import Reports from "./pages/recruitment/Reports.vue";
 import Org from "./pages/organisation/Org.vue";
 import Teams from "./pages/organisation/Teams.vue";
 import DataTransfer from "./pages/transfer/DataTransfer.vue";
+import InductionWorkspace from "./pages/induction/InductionWorkspace.vue";
+import InductionDetail from "./pages/induction/InductionDetail.vue";
+import InductionSettings from "./pages/induction/InductionSettings.vue";
+import MyDevelopment from "./pages/capability/MyDevelopment.vue";
+import CapabilitySkills from "./pages/capability/Skills.vue";
+import CapabilityReviews from "./pages/capability/Reviews.vue";
+import CapabilityReviewDetail from "./pages/capability/ReviewDetail.vue";
+import CapabilityFrameworks from "./pages/capability/Frameworks.vue";
+import CapabilityGovernance from "./components/capability/CapabilityGovernance.vue";
+import CapabilityTeams from "./pages/capability/Teams.vue";
+import Mobility from "./pages/capability/Mobility.vue";
+import MobilityInbox from "./pages/capability/MobilityInbox.vue";
+import WorkdayImport from "./pages/transfer/WorkdayImport.vue";
+import EmployeeImport from "./pages/transfer/EmployeeImport.vue";
+import HistoricalAssessmentImport from "./pages/transfer/HistoricalAssessmentImport.vue";
+import DataExport from "./pages/transfer/DataExport.vue";
+import HistoricalAssessments from "./pages/transfer/HistoricalAssessments.vue";
+import HistoricalAssessmentDetail from "./pages/transfer/HistoricalAssessmentDetail.vue";
+import CapabilitySettings from "./pages/capability/CapabilitySettings.vue";
+import CapabilityAppointments from "./components/capability/CapabilityAppointments.vue";
+import CapabilityBenchmarks from "./pages/capability/Benchmarks.vue";
+import CapabilitySkillSettings from "./pages/capability/SkillSettings.vue";
+import MenuConfiguration from "./pages/platform/MenuConfiguration.vue";
+import Feedback from "./pages/platform/Feedback.vue";
 import { createRouter, createWebHistory } from "vue-router";
 import { type Permission } from "@nlistly/shared";
 import { useCurrentUser, accessError } from "@/composables/platform/useCurrentUser";
@@ -141,6 +165,21 @@ const router = createRouter({
       meta: { requiresAuth: true, requiresPermission: "manage:people" },
     },
     {
+      path: "/induction",
+      component: InductionWorkspace,
+      meta: { requiresAuth: true, requiresPermission: "manage:induction" },
+    },
+    {
+      path: "/induction/:id",
+      component: InductionDetail,
+      meta: { requiresAuth: true, requiresPermission: "manage:induction" },
+    },
+    {
+      path: "/admin/induction",
+      component: InductionSettings,
+      meta: { requiresAuth: true, requiresPermission: "manage:settings" },
+    },
+    {
       path: "/teams",
       component: Teams,
       meta: { requiresAuth: true, requiresPermission: "view:teams" },
@@ -162,48 +201,48 @@ const router = createRouter({
       meta: { requiresAuth: true, requiresPermission: "view:capability" },
       children: [
         { path: "", redirect: "/capability/me" },
-        { path: "me", component: () => import("@/pages/capability/MyDevelopment.vue") },
-        { path: "development", component: () => import("@/pages/capability/MyDevelopment.vue") },
-        { path: "skills", component: () => import("@/pages/capability/Skills.vue") },
-        { path: "reviews", component: () => import("@/pages/capability/Reviews.vue") },
-        { path: "reviews/:id", component: () => import("@/pages/capability/ReviewDetail.vue") },
+        { path: "me", component: MyDevelopment },
+        { path: "development", component: MyDevelopment },
+        { path: "skills", component: CapabilitySkills },
+        { path: "reviews", component: CapabilityReviews },
+        { path: "reviews/:id", component: CapabilityReviewDetail },
         {
           path: "team",
-          component: () => import("@/pages/capability/Reviews.vue"),
+          component: CapabilityReviews,
           meta: { requiresCapability: "team" },
         },
         {
           path: "team/skills",
-          component: () => import("@/pages/capability/Skills.vue"),
+          component: CapabilitySkills,
           meta: { requiresCapability: "team" },
         },
         {
           path: "discipline",
-          component: () => import("@/pages/capability/Reviews.vue"),
+          component: CapabilityReviews,
           meta: { requiresCapability: "discipline" },
         },
         {
           path: "discipline/expectations",
-          component: () => import("@/pages/capability/Frameworks.vue"),
+          component: CapabilityFrameworks,
           meta: { requiresCapability: "discipline" },
         },
         {
           path: "discipline/qualifications",
-          component: () => import("@/components/capability/CapabilityGovernance.vue"),
+          component: CapabilityGovernance,
           meta: { requiresCapability: "discipline" },
         },
         {
           path: "discipline/exceptions",
-          component: () => import("@/components/capability/CapabilityGovernance.vue"),
+          component: CapabilityGovernance,
           meta: { requiresCapability: "discipline" },
         },
-        { path: "teams/:teamId", component: () => import("@/pages/capability/Teams.vue") },
-        { path: "mobility", component: () => import("@/pages/capability/Mobility.vue") },
-        { path: "mobility/inbox", component: () => import("@/pages/capability/MobilityInbox.vue") },
+        { path: "teams/:teamId", component: CapabilityTeams },
+        { path: "mobility", component: Mobility },
+        { path: "mobility/inbox", component: MobilityInbox },
 
         {
           path: "frameworks",
-          component: () => import("@/pages/capability/Frameworks.vue"),
+          component: CapabilityFrameworks,
           props: { readOnly: true },
         },
       ],
@@ -215,32 +254,32 @@ const router = createRouter({
     },
     {
       path: "/data-transfer/workday-import",
-      component: () => import("@/pages/transfer/WorkdayImport.vue"),
+      component: WorkdayImport,
       meta: { requiresAuth: true, requiresPermission: "import:workday" },
     },
     {
       path: "/data-transfer/employee-import",
-      component: () => import("@/pages/transfer/EmployeeImport.vue"),
+      component: EmployeeImport,
       meta: { requiresAuth: true, requiresPermission: "import:employees" },
     },
     {
       path: "/data-transfer/historical-import",
-      component: () => import("@/pages/transfer/HistoricalAssessmentImport.vue"),
+      component: HistoricalAssessmentImport,
       meta: { requiresAuth: true, requiresPermission: "import:historical-assessments" },
     },
     {
       path: "/data-transfer/export",
-      component: () => import("@/pages/transfer/DataExport.vue"),
+      component: DataExport,
       meta: { requiresAuth: true, requiresPermission: "export:data" },
     },
     {
       path: "/data-transfer/historical-assessments",
-      component: () => import("@/pages/transfer/HistoricalAssessments.vue"),
+      component: HistoricalAssessments,
       meta: { requiresAuth: true, requiresPermission: "view:capability" },
     },
     {
       path: "/data-transfer/historical-assessments/:id",
-      component: () => import("@/pages/transfer/HistoricalAssessmentDetail.vue"),
+      component: HistoricalAssessmentDetail,
       meta: { requiresAuth: true, requiresPermission: "view:capability" },
     },
     {
@@ -255,12 +294,12 @@ const router = createRouter({
     },
     {
       path: "/admin/capability",
-      component: () => import("@/pages/capability/CapabilitySettings.vue"),
+      component: CapabilitySettings,
       meta: { requiresAuth: true, requiresPermission: "manage:settings" },
       children: [
-        { path: "", component: () => import("@/components/capability/CapabilityAppointments.vue") },
-        { path: "benchmarks", component: () => import("@/pages/capability/Benchmarks.vue") },
-        { path: "skills", component: () => import("@/pages/capability/SkillSettings.vue") },
+        { path: "", component: CapabilityAppointments },
+        { path: "benchmarks", component: CapabilityBenchmarks },
+        { path: "skills", component: CapabilitySkillSettings },
       ],
     },
     {
@@ -270,12 +309,12 @@ const router = createRouter({
     },
     {
       path: "/admin/menu",
-      component: () => import("@/pages/platform/MenuConfiguration.vue"),
+      component: MenuConfiguration,
       meta: { requiresAuth: true, requiresPermission: "manage:settings" },
     },
     {
       path: "/admin/feedback",
-      component: () => import("@/pages/platform/Feedback.vue"),
+      component: Feedback,
       meta: { requiresAuth: true, requiresPermission: "manage:settings" },
     },
     { path: "/:pathMatch(.*)*", component: NotFound },

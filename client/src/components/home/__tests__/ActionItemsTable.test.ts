@@ -53,6 +53,62 @@ function scheduleItem(over: Partial<HomeActionScheduleItem> = {}): HomeActionSch
   };
 }
 
+it("renders outstanding inductions as table rows linked to their own checklist", () => {
+  const wrapper = mount(ActionItemsTable, {
+    props: {
+      action: { ...scheduleAction, id: "induction-work" },
+      loading: false,
+      errorMessage: null,
+      items: [
+        {
+          id: 42,
+          starterName: "Ari Example",
+          plannedEmploymentStartDate: "2027-01-05",
+          plannedInductionStartDate: "2027-01-07",
+          pendingCount: 4,
+          taskTitles: ["Read briefing", "Meet team", "Site tour"],
+        },
+        {
+          id: 57,
+          starterName: "Kim Example",
+          plannedEmploymentStartDate: null,
+          plannedInductionStartDate: null,
+          pendingCount: 1,
+          taskTitles: ["Collect badge"],
+        },
+      ],
+    },
+    global: { plugins: [router], stubs: STUBS },
+  });
+  expect(wrapper.findAll("th").map((h) => h.text())).toEqual([
+    "Member",
+    "Employment start date",
+    "Induction start date",
+    "Outstanding actions",
+    "Action",
+  ]);
+  expect(
+    wrapper
+      .findAll("tbody tr")
+      .map((row) => [row.get("td").text(), row.get("a").attributes("href")])
+  ).toEqual([
+    ["Ari Example", "/induction/42"],
+    ["Kim Example", "/induction/57"],
+  ]);
+  const [first, second] = wrapper.findAll("tbody tr");
+  expect(first!.text()).toContain("2027-01-05");
+  expect(first!.text()).toContain("2027-01-07");
+  expect(first!.findAll("td")[3]!.text()).toBe("4 pending");
+  expect(second!.findAll("td")[3]!.text()).toBe("1 pending");
+  expect(
+    second!
+      .findAll("td")
+      .slice(1, 3)
+      .map((cell) => cell.text())
+  ).toEqual(["Not set", "Not set"]);
+  wrapper.unmount();
+});
+
 describe("ActionItemsTable - schedule (per-applicant) branch", () => {
   it.each(["schedule-interviews", "offer-applicants", "offer-updates"])(
     "renders %s with the same table structure as the other recruitment details",

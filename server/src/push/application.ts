@@ -24,7 +24,7 @@ export interface PushRouteGuards {
 
 /** Independent channel with the same serial, minute-scan, drain-before-SQL lifecycle. */
 export function createPushApplication(deps: PushApplicationDependencies) {
-  const store = createPushStore(deps.database);
+  const store = createPushStore(deps.database, deps.domain.readInductionWork);
   const worker = createPushWorker({
     store,
     domain: deps.domain,

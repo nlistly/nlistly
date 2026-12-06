@@ -3,6 +3,25 @@ import { canEditEmployee, hasPermission, rolePermissions } from "@nlistly/shared
 import { describe, expect, it } from "vitest";
 
 describe("rolePermissions", () => {
+  it("grants induction only to coordinators, managers and admins without broadening coordinator authority", () => {
+    const coordinator = "induction";
+    const grant = "manage:induction";
+    expect(rolePermissions[coordinator]).toEqual([...rolePermissions.user, grant]);
+    for (const [role, allowed] of [
+      ["user", false],
+      ["recruiter", false],
+      [coordinator, true],
+      ["manager", true],
+      ["admin", true],
+      [null, false],
+      ["unknown" as SecurityRole, false],
+      ["constructor" as SecurityRole, false],
+    ] as const)
+      expect(hasPermission(role, grant)).toBe(allowed);
+    expect(canEditEmployee("manager", coordinator)).toBe(false);
+    expect(canEditEmployee("admin", coordinator)).toBe(true);
+    expect(canEditEmployee(coordinator, "user")).toBe(false);
+  });
   it.each(["user", "recruiter", "manager", "admin"] as SecurityRole[])(
     "separates transfer and team action grants for %s",
     (role) => {
@@ -69,7 +88,7 @@ describe("rolePermissions", () => {
     expect(hasPermission("admin", "view:reports")).toBe(true);
   });
 
-  it("is a strict superset chain: every role includes all permissions of the roles below it", () => {
+  it("retains the cumulative chain for general roles", () => {
     const roles: SecurityRole[] = ["user", "recruiter", "manager", "admin"];
     for (const role of roles) {
       for (const lower of roles.filter(

@@ -2,6 +2,8 @@ import type { EmailTask, EmailEventType, EmailEventSetting, EmailMode } from "@n
 import { enqueueEmail, type EmailSqlSession, type EmailStore } from "./store.js";
 import type { LoadedEmailSettings } from "./worker.js";
 import { dueWindow } from "./schedule.js";
+
+export const DIGEST_SELECTOR_KEY = "@digest-current";
 /** Stable assignment revision key prevents duplicate business-command retries. Never sends inside the transaction. */
 export function enqueueImmediateEmail(
   tx: EmailSqlSession,
@@ -37,6 +39,7 @@ function grouped(tasks: readonly EmailTask[]): Map<number, EmailTask[]> {
       !Number.isSafeInteger(task.recipientId) ||
       task.recipientId < 1 ||
       !task.key ||
+      task.key === DIGEST_SELECTOR_KEY ||
       task.key.length > 191
     )
       throw new Error("Invalid scheduled email task");
@@ -56,6 +59,7 @@ export function createEmailScheduler(deps: EmailSchedulerDependencies): EmailSch
       let count = 0;
       for (const event of events) {
         if (!event.enabled || event.cadence === "disabled") continue;
+        if (event.type === "induction_work" && event.cadence !== "digest") continue;
         const window = dueWindow(event, now, timeZone);
         const digest = digestWindow && (event.cadence === "digest" || event.includeInDigest);
         if (!window && !digest) continue;
@@ -75,7 +79,7 @@ export function createEmailScheduler(deps: EmailSchedulerDependencies): EmailSch
               })
             )
               count++;
-        if (digest) digestTasks.push(...tasks);
+        if (digest) for (const task of tasks) digestTasks.push(task);
       }
       if (digestWindow)
         for (const [recipientId, refs] of grouped(digestTasks))
@@ -85,7 +89,14 @@ export function createEmailScheduler(deps: EmailSchedulerDependencies): EmailSch
               eventKey: "digest",
               recipientId,
               windowKey: `${timeZone}:${digestWindow.key}`,
-              tasks: refs,
+              tasks:
+                refs.length > 5000
+                  ? [...new Set(refs.map((ref) => ref.type))].map((type) => ({
+                      type,
+                      recipientId,
+                      key: DIGEST_SELECTOR_KEY,
+                    }))
+                  : refs,
               now,
             })
           )

@@ -1,7 +1,7 @@
 import express from "express";
 import { createHmac } from "node:crypto";
 import type { EmailEventType, PushConfiguration } from "@nlistly/shared";
-import { EMAIL_EVENT_TYPES } from "@nlistly/shared";
+import { PUSH_EVENT_TYPES } from "@nlistly/shared";
 import type { PushApplicationRoutes, PushRouteGuards } from "./application.js";
 import { PushError } from "./errors.js";
 import type { PushBinding } from "./store.js";
@@ -18,10 +18,11 @@ const bodyLabels: Record<EmailEventType, string> = {
   review_results: "You have interview results to review.",
   final_assessments: "You have final assessments to complete.",
   offer_updates: "You have an offer update to review.",
+  induction_work: "You have induction work to review.",
 };
 function safeTaskPath(path: string): boolean {
   return (
-    /^\/(?:interviews|rar|final-assessments|offers)\/[1-9][0-9]{0,9}$/.test(path) ||
+    /^\/(?:interviews|rar|final-assessments|offers|induction)\/[1-9][0-9]{0,9}$/.test(path) ||
     /^\/interview-review\/(?:technical|soft-skills)\/[1-9][0-9]{0,9}$/.test(path)
   );
 }
@@ -104,7 +105,10 @@ export function createPushRouter(deps: PushApplicationRoutes & PushRouteGuards) 
       (request.body as Record<string, unknown> | undefined)?.endpoint
     );
     if (!deps.config.enabled) {
-      response.json({ subscribed: false, events: [...EMAIL_EVENT_TYPES] });
+      response.json({
+        subscribed: false,
+        events: PUSH_EVENT_TYPES.filter((type) => type !== "induction_work"),
+      });
       return;
     }
     const binding = mutationBinding(request);
@@ -151,7 +155,8 @@ export function createPushRouter(deps: PushApplicationRoutes & PushRouteGuards) 
     const subscription = await deps.store.currentSubscription(
       current.subscription.id,
       current.subscription.revision,
-      clock()
+      clock(),
+      current.task.type === "induction_work" ? (current.task.key.split(":")[2] ?? "") : undefined
     );
     if (
       !(await deps.sessions.isActive(binding.hash)) ||

@@ -1,4 +1,5 @@
 import { and, asc, eq, sql } from "drizzle-orm";
+import { createFromAcceptedOffer } from "../induction/intake.js";
 import {
   HIRED_STATE,
   OFFER_STATE,
@@ -172,6 +173,7 @@ export function createOfferStore(database = productionDb): OfferStore {
           body: input.body,
           requestId: input.requestId,
         });
+        if (input.kind === "accepted") await createFromAcceptedOffer(tx, id, actor, username);
         await tx.insert(auditEvents).values({
           entityType: "rar_applicant",
           entityId: id,

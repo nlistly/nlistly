@@ -176,8 +176,8 @@ describe.skipIf(!explicit)("ordinary stores on owned PostgreSQL 18", () => {
     const home = await withOperationalScope(scope, () =>
       createHomeActionStore().compute(managerId, "manager", new Date("2030-11-20T02:00:00Z"))
     );
-    expect(home.actions).toHaveLength(7);
-    expect(home.actions.map((action) => action.count)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    expect(home.actions).toHaveLength(8);
+    expect(home.actions.map((action) => action.count)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
   });
 
   async function recruitment() {

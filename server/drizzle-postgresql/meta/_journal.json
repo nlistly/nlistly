@@ -15,6 +15,13 @@
       "when": 1796010600000,
       "tag": "0001_offer_workflow",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796352375450,
+      "tag": "0002_induction_management",
+      "breakpoints": true
     }
   ]
 }

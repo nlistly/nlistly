@@ -88,6 +88,16 @@ describe.skipIf(!explicit)("durable browser push schema on PostgreSQL 18", () =>
     ).toEqual([{ employee_id: "1", session_hash: session.hash, events: ["panel_assigned"] }]);
   });
 
+  it("refuses induction through the recurring reconciliation API", async () => {
+    const { createPushStore } = await import("../store.js");
+    const store = createPushStore(createPostgresEmailDatabase(f.pool));
+    await store.subscribe("actor", session, subscription, ["panel_assigned"], now);
+    const [device] = await store.activeSubscriptions(now);
+    await expect(store.reconcile(device!, "induction_work", [], now)).rejects.toMatchObject({
+      status: 400,
+    });
+  });
+
   it.each(["revoked", "disabled", "missing", " actor"])(
     "rejects inactive or unlinked identity %s before subscription writes",
     async (username) => {

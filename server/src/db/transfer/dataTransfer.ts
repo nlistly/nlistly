@@ -27,6 +27,20 @@ import {
   emailOutbox,
   pushSubscriptions,
   pushDeliveries,
+  inductions,
+  inductionCategories,
+  inductionCategoryVersions,
+  inductionTemplates,
+  inductionTemplateVersions,
+  inductionTemplateRoleTargets,
+  inductionTemplateDisciplineTargets,
+  inductionTemplateTeamTargets,
+  inductionTasks,
+  inductionCohorts,
+  inductionNotes,
+  inductionEmailPreferences,
+  inductionPushActivations,
+  inductionPushReceipts,
   applicantNotes,
   offerEvents,
   offerReads,
@@ -210,9 +224,79 @@ type ExportReader = {
 };
 const exportReaders: ExportReader[] = [
   {
+    filename: "induction_members.csv",
+    columns: Object.keys(getTableColumns(inductions)),
+    read: (connection) => connection.select().from(inductions),
+  },
+  {
+    filename: "induction_categories.csv",
+    columns: Object.keys(getTableColumns(inductionCategories)),
+    read: (connection) => connection.select().from(inductionCategories),
+  },
+  {
+    filename: "induction_category_versions.csv",
+    columns: Object.keys(getTableColumns(inductionCategoryVersions)),
+    read: (connection) => connection.select().from(inductionCategoryVersions),
+  },
+  {
+    filename: "induction_templates.csv",
+    columns: Object.keys(getTableColumns(inductionTemplates)),
+    read: (connection) => connection.select().from(inductionTemplates),
+  },
+  {
+    filename: "induction_template_versions.csv",
+    columns: Object.keys(getTableColumns(inductionTemplateVersions)),
+    read: (connection) => connection.select().from(inductionTemplateVersions),
+  },
+  {
+    filename: "induction_template_role_targets.csv",
+    columns: Object.keys(getTableColumns(inductionTemplateRoleTargets)),
+    read: (connection) => connection.select().from(inductionTemplateRoleTargets),
+  },
+  {
+    filename: "induction_template_discipline_targets.csv",
+    columns: Object.keys(getTableColumns(inductionTemplateDisciplineTargets)),
+    read: (connection) => connection.select().from(inductionTemplateDisciplineTargets),
+  },
+  {
+    filename: "induction_template_team_targets.csv",
+    columns: Object.keys(getTableColumns(inductionTemplateTeamTargets)),
+    read: (connection) => connection.select().from(inductionTemplateTeamTargets),
+  },
+  {
+    filename: "induction_tasks.csv",
+    columns: Object.keys(getTableColumns(inductionTasks)),
+    read: (connection) => connection.select().from(inductionTasks),
+  },
+  {
+    filename: "induction_cohorts.csv",
+    columns: Object.keys(getTableColumns(inductionCohorts)),
+    read: (connection) => connection.select().from(inductionCohorts),
+  },
+  {
+    filename: "induction_notes.csv",
+    columns: Object.keys(getTableColumns(inductionNotes)),
+    read: (connection) => connection.select().from(inductionNotes),
+  },
+  {
+    filename: "induction_email_preferences.csv",
+    columns: Object.keys(getTableColumns(inductionEmailPreferences)),
+    read: (connection) => connection.select().from(inductionEmailPreferences),
+  },
+  {
     filename: "user_feedback.csv",
     columns: Object.keys(getTableColumns(userFeedback)),
     read: (connection) => connection.select().from(userFeedback),
+  },
+  {
+    filename: "induction_push_activations.csv",
+    columns: Object.keys(getTableColumns(inductionPushActivations)),
+    read: (connection) => connection.select().from(inductionPushActivations),
+  },
+  {
+    filename: "induction_push_receipts.csv",
+    columns: Object.keys(getTableColumns(inductionPushReceipts)),
+    read: (connection) => connection.select().from(inductionPushReceipts),
   },
   {
     filename: "installation_control.csv",

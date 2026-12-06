@@ -22,14 +22,17 @@ afterEach(() => {
 });
 
 // Offer updates have separate real-engine coverage in offers.postgresql.test.ts.
-const targets: Record<Exclude<EmailEventType, "offer_updates">, EmailTask> = {
+const targets: Record<
+  Exclude<EmailEventType, "offer_updates" | "induction_work">,
+  EmailTask & { type: Exclude<EmailEventType, "induction_work"> }
+> = {
   screen_cvs: { type: "screen_cvs", key: "10", recipientId: 1 },
   panel_assigned: { type: "panel_assigned", key: "20:30", recipientId: 3 },
   publish_notes: { type: "publish_notes", key: "21", recipientId: 3 },
   review_results: { type: "review_results", key: "21", recipientId: 2 },
   final_assessments: { type: "final_assessments", key: "10", recipientId: 2 },
 };
-const paths: Record<EmailEventType, string> = {
+const paths: Record<Exclude<EmailEventType, "induction_work">, string> = {
   screen_cvs: "/rar/10",
   panel_assigned: "/interviews/20",
   publish_notes: "/interviews/21",

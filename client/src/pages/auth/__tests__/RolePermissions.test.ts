@@ -176,9 +176,15 @@ afterEach(() => {
 });
 
 describe("Role permissions capability integration", () => {
-  it("preserves every canonical permission and the fixed four-role hierarchy", async () => {
+  it("shows every canonical permission, including the specialist induction grant", async () => {
     const { wrapper } = await mountPage("manager");
     const rows = wrapper.findAll('[data-test="role-table"] tbody tr');
+    expect(wrapper.get('[data-test="role-table"] thead').text()).toContain("Induction coordinator");
+    expect(
+      rows
+        .find((row) => row.text().includes("Manage inductions within scope"))!
+        .findAll('[data-test="perm-check"]')
+    ).toHaveLength(3);
     const canonical = new Set(roleOrder.flatMap((role) => rolePermissions[role]));
     expect(rows).toHaveLength(canonical.size);
     for (const [index, role] of roleOrder.entries()) {
@@ -197,8 +203,8 @@ describe("Role permissions capability integration", () => {
           candidate.text().includes("View the company-wide basic Org directory")
         )!
         .findAll('[data-test="perm-check"]')
-    ).toHaveLength(4);
-    expect(row!.findAll('[data-test="perm-check"]')).toHaveLength(4);
+    ).toHaveLength(5);
+    expect(row!.findAll('[data-test="perm-check"]')).toHaveLength(5);
     expect(wrapper.text()).toContain("assignment or appointment");
     expect(wrapper.text()).toContain("Capability adds no LDAP security groups");
     expect(wrapper.text()).toContain("Discipline lead");

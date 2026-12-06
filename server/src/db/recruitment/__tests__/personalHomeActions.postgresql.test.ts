@@ -539,6 +539,7 @@ describe.skipIf(!url)("personal vs visible Home Actions on owned PostgreSQL", ()
         if (own.kind === "applicant")
           homePath = actionId === "screen-cvs" ? `/rar/${id}` : `/final-assessments/${id}`;
         else {
+          if (own.kind !== "interview") throw new Error("Expected recruitment interview queue");
           const row = own.items.find((item) => item.id === id)!;
           homePath =
             actionId === "review-results"

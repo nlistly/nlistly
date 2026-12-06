@@ -1,0 +1,77 @@
+{
+  "format": 1,
+  "migrations": [
+    {
+      "when": 1796352375450,
+      "hash": "2f72015c31e609932e98ca7ffae17f2957794933c497e08e0ab2b025b27975ac",
+      "before": [
+        [],
+        [],
+        [],
+        [
+          {
+            "TABLE_NAME": "push_deliveries",
+            "CONSTRAINT_NAME": "push_delivery_event",
+            "type": "c",
+            "definition": "CHECK (((event_type)::text = ANY ((ARRAY['panel_assigned'::character varying, 'screen_cvs'::character varying, 'publish_notes'::character varying, 'review_results'::character varying, 'final_assessments'::character varying, 'offer_updates'::character varying])::text[])))",
+            "validated": true,
+            "enforced": true,
+            "deferrable": false,
+            "deferred": false
+          },
+          {
+            "TABLE_NAME": "push_subscriptions",
+            "CONSTRAINT_NAME": "push_subscription_events",
+            "type": "c",
+            "definition": "CHECK (((jsonb_typeof(events) = 'array'::text) AND (jsonb_array_length(events) <= 6) AND (events <@ '[\"panel_assigned\", \"screen_cvs\", \"publish_notes\", \"review_results\", \"final_assessments\", \"offer_updates\"]'::jsonb)))",
+            "validated": true,
+            "enforced": true,
+            "deferrable": false,
+            "deferred": false
+          }
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
+      "after": [
+        [],
+        [],
+        [],
+        [
+          {
+            "TABLE_NAME": "push_deliveries",
+            "CONSTRAINT_NAME": "push_delivery_event",
+            "type": "c",
+            "definition": "CHECK (((event_type)::text = ANY ((ARRAY['panel_assigned'::character varying, 'screen_cvs'::character varying, 'publish_notes'::character varying, 'review_results'::character varying, 'final_assessments'::character varying, 'offer_updates'::character varying, 'induction_work'::character varying])::text[])))",
+            "validated": true,
+            "enforced": true,
+            "deferrable": false,
+            "deferred": false
+          },
+          {
+            "TABLE_NAME": "push_subscriptions",
+            "CONSTRAINT_NAME": "push_subscription_events",
+            "type": "c",
+            "definition": "CHECK (((jsonb_typeof(events) = 'array'::text) AND (jsonb_array_length(events) <= 7) AND (events <@ '[\"panel_assigned\", \"screen_cvs\", \"publish_notes\", \"review_results\", \"final_assessments\", \"offer_updates\", \"induction_work\"]'::jsonb)))",
+            "validated": true,
+            "enforced": true,
+            "deferrable": false,
+            "deferred": false
+          }
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    }
+  ]
+}

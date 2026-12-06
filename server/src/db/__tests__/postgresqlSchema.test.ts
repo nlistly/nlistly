@@ -1,19 +1,64 @@
-import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { getTableColumns, getTableName, is, isTable } from "drizzle-orm";
+import { getTableColumns, getTableName, is, isTable, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
-import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
-import pg from "pg";
+import { getTableConfig, PgDialect, PgTable } from "drizzle-orm/pg-core";
+import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ownedPostgresTestUrl } from "../../__tests__/fixtures/postgresFixture.js";
+import { createPostgresqlFixture } from "../../__tests__/fixtures/postgresqlFixture.js";
 import * as schema from "../schema.js";
+
+const inductionKeys = [
+  [
+    schema.inductionCategories,
+    ["id"],
+    { id: "induction_category_id", version: "induction_category_version" },
+  ],
+  [
+    schema.inductionCategoryVersions,
+    ["categoryId", "version"],
+    { version: "induction_category_snapshot_version" },
+  ],
+  [
+    schema.inductionTemplates,
+    ["id"],
+    { id: "induction_template_id", version: "induction_template_version" },
+  ],
+  [
+    schema.inductionTemplateVersions,
+    ["templateId", "version"],
+    { version: "induction_template_snapshot_version" },
+  ],
+  [schema.inductionTemplateRoleTargets, ["templateId", "templateVersion", "roleId"], {}],
+  [
+    schema.inductionTemplateDisciplineTargets,
+    ["templateId", "templateVersion", "disciplineId"],
+    {},
+  ],
+  [schema.inductionTemplateTeamTargets, ["templateId", "templateVersion", "teamId"], {}],
+  [
+    schema.inductionCohorts,
+    ["id"],
+    { id: "induction_cohort_id", revision: "induction_cohort_revision" },
+  ],
+  [
+    schema.inductions,
+    ["id"],
+    { id: "induction_id", revision: "induction_revisions", workRevision: "induction_revisions" },
+  ],
+  [schema.inductionTasks, ["id"], { id: "induction_task_id" }],
+  [schema.inductionNotes, ["id"], { id: "induction_note_id" }],
+  [schema.inductionEmailPreferences, ["employeeId"], {}],
+  [schema.inductionPushActivations, ["subscription_id"], {}],
+  [schema.inductionPushReceipts, ["subscription_id", "activation_id", "induction_id"], {}],
+] as const satisfies readonly (readonly [PgTable, readonly string[], Record<string, string>])[];
+const inductionTables = new Set<PgTable>(inductionKeys.map(([table]) => table));
 
 describe("PostgreSQL schema foundation", () => {
   it("defines every application table using the PostgreSQL dialect", () => {
     const tables = Object.values(schema).filter(isTable);
-    expect(tables).toHaveLength(62);
+    expect(tables).toHaveLength(76);
     expect(tables.map(getTableName)).toEqual(
       expect.arrayContaining([
         "capability_skill_categories",
@@ -24,6 +69,7 @@ describe("PostgreSQL schema foundation", () => {
         "push_deliveries",
         "offer_events",
         "offer_reads",
+        ...Array.from(inductionTables, getTableName),
       ])
     );
     for (const table of tables) expect(is(table, PgTable), getTableName(table)).toBe(true);
@@ -84,6 +130,7 @@ describe("PostgreSQL schema foundation", () => {
 
   it("retains unsigned ranges explicitly rather than narrowing numeric IDs to signed int32", () => {
     for (const table of Object.values(schema).filter(isTable)) {
+      if (inductionTables.has(table as PgTable)) continue;
       const config = getTableConfig(table as PgTable);
       if (["push_subscriptions", "push_deliveries"].includes(config.name)) {
         expect(
@@ -109,48 +156,104 @@ describe("PostgreSQL schema foundation", () => {
       }
     }
   });
+
+  it("uses explicit induction primary keys and bounds numeric keys locally or through foreign keys", () => {
+    const dialect = new PgDialect();
+    for (const [table, primaryKey, ranges] of inductionKeys) {
+      const config = getTableConfig(table);
+      expect(
+        [
+          ...config.columns.filter((column) => column.primary).map((column) => column.name),
+          ...config.primaryKeys.flatMap((key) => key.columns.map((column) => column.name)),
+        ],
+        config.name
+      ).toEqual(primaryKey);
+      const identity = config.columns.filter((column) => column.generatedIdentity);
+      expect(
+        identity.map((column) => column.name),
+        config.name
+      ).toEqual(primaryKey[0] === "id" ? ["id"] : []);
+      for (const column of identity) {
+        expect(column.generatedIdentity?.type).toBe("byDefault");
+        expect(column.generatedIdentity?.sequenceOptions?.maxValue).toBe(4294967295);
+      }
+      const checked = new Map(Object.entries<string>(ranges));
+      const foreignColumns = new Set(
+        config.foreignKeys.flatMap((key) => {
+          const { columns, foreignColumns, foreignTable } = key.reference();
+          const parentColumns = getTableConfig(foreignTable).columns;
+          return columns.flatMap(({ name }, index) => {
+            // Composite FK builders can return Drizzle's extra-config column wrappers.
+            const child = config.columns.find((column) => column.name === name)!;
+            const parent = parentColumns.find(
+              (column) => column.name === foreignColumns[index].name
+            )!;
+            expect(child.getSQLType(), `${config.name}.${name}`).toBe(parent.getSQLType());
+            if (child.dataType !== "number") return [];
+            expect(key.onDelete).toBe("restrict");
+            return [name];
+          });
+        })
+      );
+      for (const column of config.columns) {
+        const checkName = checked.get(column.name);
+        if (checkName || foreignColumns.has(column.name)) {
+          expect(column.getSQLType(), `${config.name}.${column.name}`).toBe("bigint");
+          expect(column.dataType).toBe("number");
+        }
+        if (column.getSQLType() === "bigint") {
+          expect(
+            Boolean(checkName) || foreignColumns.has(column.name),
+            `${config.name}.${column.name}`
+          ).toBe(true);
+        }
+        if (checkName) {
+          const check = config.checks.find((candidate) => candidate.name === checkName);
+          expect(check, checkName).toBeDefined();
+          expect(dialect.sqlToQuery(check!.value).sql).toContain(
+            dialect.sqlToQuery(sql`${column} between 1 and 4294967295`).sql
+          );
+          checked.delete(column.name);
+        }
+      }
+      expect(checked.size, config.name).toBe(0);
+    }
+
+    for (const column of [
+      schema.inductionPushActivations.subscriptionId,
+      schema.inductionPushActivations.revision,
+      schema.inductionPushActivations.activationId,
+      schema.inductionPushReceipts.subscriptionId,
+      schema.inductionPushReceipts.activationId,
+    ])
+      expect(column.getSQLType(), column.name).toBe("uuid");
+  });
 });
 
 describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)("native PostgreSQL migration", () => {
   const folder = fileURLToPath(new URL("../../../drizzle-postgresql", import.meta.url));
-  const owner = `nlistly.postgresql-schema:${randomUUID()}`;
-  const database = `nlistly_schema_${randomUUID().replaceAll("-", "")}_test`;
-  let admin: pg.Client;
+  let fixture: Awaited<ReturnType<typeof createPostgresqlFixture>> | undefined;
   let pool: pg.Pool;
-  let created = false;
 
   beforeAll(async () => {
-    const url = ownedPostgresTestUrl(process.env.POSTGRES_TEST_DATABASE_URL);
-    url.pathname = "/postgres";
-    admin = new pg.Client({ connectionString: url.href });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${database}"`);
-    created = true;
-    await admin.query(`COMMENT ON DATABASE "${database}" IS '${owner}'`);
-    url.pathname = `/${database}`;
-    pool = new pg.Pool({ connectionString: url.href });
+    fixture = await createPostgresqlFixture(process.env.POSTGRES_TEST_DATABASE_URL ?? "");
+    pool = fixture.pool;
     await migrate(drizzle(pool), { migrationsFolder: folder });
   }, 60_000);
 
   afterAll(async () => {
-    await pool?.end();
-    if (created) {
-      const result = await admin.query(
-        "select shobj_description(oid, 'pg_database') as owner from pg_database where datname = $1",
-        [database]
-      );
-      if (result.rows[0]?.owner !== owner)
-        throw new Error("Refusing to drop a database without this test's ownership marker");
-      await admin.query(`DROP DATABASE "${database}"`);
-    }
-    await admin?.end();
+    await fixture?.close();
   });
 
   it("installs every table, seeds only system lookups and repeats as a ledger no-op", async () => {
     const journal = JSON.parse(readFileSync(`${folder}/meta/_journal.json`, "utf8"));
     const snapshot = JSON.parse(readFileSync(`${folder}/meta/0000_snapshot.json`, "utf8"));
     expect(journal.dialect).toBe("postgresql");
-    expect(journal.entries.map((entry: { tag: string }) => entry.tag)).toEqual(["0000_baseline"]);
+    expect(journal.entries.map((entry: { tag: string }) => entry.tag)).toEqual([
+      "0000_baseline",
+      "0001_offer_workflow",
+      "0002_induction_management",
+    ]);
     expect(Object.keys(snapshot.tables)).toHaveLength(60);
     const tables = await pool.query(
       "select tablename from pg_tables where schemaname = 'public' order by tablename"
@@ -172,13 +275,17 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)("native PostgreSQL migr
       "installation_control",
       "rars",
       "applicants",
+      ...Array.from(inductionTables, getTableName),
     ])
       expect((await pool.query(`select count(*)::int as n from "${table}"`)).rows[0].n).toBe(0);
-    const before = (await pool.query("select * from drizzle.__drizzle_migrations")).rows;
+    const ledger = "select * from drizzle.__drizzle_migrations order by id";
+    const before = (await pool.query(ledger)).rows;
     expect(before).toHaveLength(journal.entries.length);
-    expect(Number(before[0].created_at)).toBe(journal.entries[0].when);
+    expect(before.map((row) => Number(row.created_at))).toEqual(
+      journal.entries.map((entry: { when: number }) => entry.when)
+    );
     await migrate(drizzle(pool), { migrationsFolder: folder });
-    expect((await pool.query("select * from drizzle.__drizzle_migrations")).rows).toEqual(before);
+    expect((await pool.query(ledger)).rows).toEqual(before);
   });
 
   async function inFixture(work: (client: pg.PoolClient) => Promise<void>): Promise<void> {
@@ -337,6 +444,18 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)("native PostgreSQL migr
 
     expect(indexes.map((row) => JSON.stringify(row, Object.keys(row).sort())).sort()).toEqual(
       expectedIndexes.map((row) => JSON.stringify(row, Object.keys(row).sort())).sort()
+    );
+    const primaryKeys = await pool.query<{ table: string; columns: string[] }>(
+      `select t.relname as "table",
+      array(select a.attname::text from unnest(c.conkey) with ordinality k(num, ord) join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.num order by k.ord) as columns
+      from pg_constraint c join pg_class t on t.oid = c.conrelid join pg_namespace ns on ns.oid = t.relnamespace
+      where ns.nspname = 'public' and c.contype = 'p' and t.relname = any($1::name[])`,
+      [Array.from(inductionTables, getTableName)]
+    );
+    expect(
+      Object.fromEntries(primaryKeys.rows.map(({ table, columns }) => [table, columns]))
+    ).toEqual(
+      Object.fromEntries(inductionKeys.map(([table, columns]) => [getTableName(table), columns]))
     );
     const collations = (
       await pool.query(

@@ -7,8 +7,10 @@ import type {
   EmailRenderItem,
 } from "@nlistly/shared";
 import type { EmailStore, ClaimedEmail } from "./store.js";
+import { DIGEST_CONTENT } from "./settings.js";
 import { type EmailTransport, SendFailure, validMailbox } from "./transport.js";
 import { renderEmail } from "./templates.js";
+import { DIGEST_SELECTOR_KEY } from "./scheduler.js";
 export interface LoadedEmailSettings {
   timeZone: string;
   events: EmailEventSetting[];
@@ -20,6 +22,15 @@ export interface RevalidatedEmailTask {
 }
 /** Must use current active/app-enabled recipient + role/scope + actual named ownership/panel + outstanding predicate. */
 export type EmailTaskRevalidator = (task: EmailTask) => Promise<RevalidatedEmailTask | null>;
+export type EmailDigestRevalidator = (
+  recipientId: number,
+  types: readonly EmailEventSetting["type"][]
+) => Promise<{
+  recipient: EmailRecipient;
+  items: EmailRenderItem[];
+  total: number;
+  overflowLinks: EmailRenderItem[];
+} | null>;
 export interface EmailWorkerDependencies {
   mode: EmailMode;
   appUrl: string;
@@ -27,6 +38,7 @@ export interface EmailWorkerDependencies {
   transport: EmailTransport;
   loadSettings(): Promise<LoadedEmailSettings>;
   revalidate: EmailTaskRevalidator;
+  revalidateDigest?: EmailDigestRevalidator;
   clock?: () => Date;
 }
 /** Dispatch budget, not a delivery SLA. Age is anchored to original enqueue time;
@@ -76,11 +88,17 @@ export function createEmailWorker(deps: EmailWorkerDependencies): EmailWorker {
           continue;
         }
         const current: RevalidatedEmailTask[] = [];
+        const selectors =
+          row.eventType === "digest" && row.tasks.some((task) => task.key === DIGEST_SELECTOR_KEY);
+        let digest: Awaited<ReturnType<EmailDigestRevalidator>> = null;
         try {
+          const types = new Set<EmailEventSetting["type"]>();
           for (const task of row.tasks) {
             const event = settings.events.find((e) => e.type === task.type);
             if (
               !event?.enabled ||
+              (task.type === "induction_work" &&
+                (row.eventType !== "digest" || event.cadence !== "digest")) ||
               event.cadence === "disabled" ||
               (row.eventType === "digest" &&
                 event.cadence !== "digest" &&
@@ -88,6 +106,12 @@ export function createEmailWorker(deps: EmailWorkerDependencies): EmailWorker {
               (row.windowKey === "immediate" && event.cadence !== "immediate")
             )
               continue;
+            if (selectors) {
+              if (task.key !== DIGEST_SELECTOR_KEY || task.recipientId !== row.recipientId)
+                throw new Error("Invalid digest selector");
+              types.add(task.type);
+              continue;
+            }
             const item = await deps.revalidate(task);
             if (
               item &&
@@ -97,11 +121,23 @@ export function createEmailWorker(deps: EmailWorkerDependencies): EmailWorker {
             )
               current.push(item);
           }
+          if (types.size) {
+            if (!deps.revalidateDigest) throw new Error("Digest revalidation unavailable");
+            digest = await deps.revalidateDigest(row.recipientId, [...types]);
+            if (
+              digest &&
+              (digest.recipient.id !== row.recipientId ||
+                !digest.recipient.active ||
+                !validMailbox(digest.recipient.email) ||
+                !digest.total)
+            )
+              digest = null;
+          }
         } catch {
           await finish(row, "retry", "revalidation_unavailable");
           continue;
         }
-        if (!current.length) {
+        if (!digest && !current.length) {
           await deps.store.finish(
             row.id,
             row.leaseToken,
@@ -111,7 +147,7 @@ export function createEmailWorker(deps: EmailWorkerDependencies): EmailWorker {
           );
           continue;
         }
-        const recipient = current[0]!.recipient;
+        const recipient = digest?.recipient ?? current[0]!.recipient;
         // A concurrently changed address must not mix two recipient identities in one mail.
         if (current.some((item) => item.recipient.email !== recipient.email)) {
           await finish(row, "retry", "recipient_changed_during_revalidation");
@@ -121,15 +157,14 @@ export function createEmailWorker(deps: EmailWorkerDependencies): EmailWorker {
         try {
           const event =
             row.eventType === "digest"
-              ? {
-                  subject: "Your Nlistly work digest - {{count}} item(s)",
-                  bodyHtml: "<p>Hello {{recipientName}},</p><p>Your current work:</p>{{items}}",
-                }
+              ? DIGEST_CONTENT
               : settings.events.find((e) => e.type === row.eventType)!;
           rendered = renderEmail(event, settings.template, {
             recipientName: recipient.name,
             eventName: row.eventType.replace(/_/g, " "),
-            items: current.map((item) => item.item),
+            items: digest?.items ?? current.map((item) => item.item),
+            total: digest?.total,
+            overflowLinks: digest?.overflowLinks,
             appUrl: deps.appUrl,
           });
         } catch {

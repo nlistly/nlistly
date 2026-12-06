@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  EMAIL_EVENT_TYPES,
+  PUSH_EVENT_TYPES,
   roleOrder,
   type BrowserPushSubscription,
   type PushSubscriptionState,
@@ -46,7 +46,7 @@ export type PushDeliveryResult = "accepted" | "retry" | "failed" | "cancelled" |
 function eventsFrom(value: unknown): EmailEventType[] {
   if (
     !Array.isArray(value) ||
-    value.some((event: unknown) => !EMAIL_EVENT_TYPES.includes(event as EmailEventType))
+    value.some((event: unknown) => !PUSH_EVENT_TYPES.includes(event as EmailEventType))
   ) {
     throw new PushError(500, "Invalid push subscription state.");
   }
@@ -117,7 +117,13 @@ async function actor(
 }
 
 /** Injected native SQL only. No configured pool, environment, mail or directory imports. */
-export function createPushStore(database: EmailDatabase) {
+export function createPushStore(
+  database: EmailDatabase,
+  inductionWork?: (
+    employeeId: number,
+    session: EmailSqlSession
+  ) => Promise<{ id: number; workRevision: number }[]>
+) {
   return {
     async currentActorId(username: string): Promise<number> {
       return database.transaction((tx) => actor(tx, username));
@@ -137,7 +143,10 @@ export function createPushStore(database: EmailDatabase) {
         );
         return rows[0]
           ? { subscribed: true, events: eventsFrom(rows[0].events) }
-          : { subscribed: false, events: [...EMAIL_EVENT_TYPES] };
+          : {
+              subscribed: false,
+              events: PUSH_EVENT_TYPES.filter((type) => type !== "induction_work"),
+            };
       });
     },
     async subscribe(
@@ -161,6 +170,9 @@ export function createPushStore(database: EmailDatabase) {
       }
       return database.transaction(async (tx) => {
         const employeeId = await actor(tx, username, true, binding.expectedEmployeeId);
+        // Serialize activation with creation capture: one of the two transactions observes the other.
+        if (events.includes("induction_work"))
+          await tx.query("SELECT pg_advisory_xact_lock(736912473, 1)");
         await lockEndpointForWrite(tx, subscription.endpoint);
         const count = await tx.query(
           "SELECT count(*)::int AS count FROM push_subscriptions WHERE employee_id=$1 AND endpoint_hash<>$2 AND expires_at>$3",
@@ -195,6 +207,41 @@ export function createPushStore(database: EmailDatabase) {
           String(rows[0]!.id),
           String(rows[0]!.revision),
         ]);
+        const id = String(rows[0]!.id);
+        const revision = String(rows[0]!.revision);
+        if (events.includes("induction_work")) {
+          if (!inductionWork) throw new PushError(503, "Induction notifications are unavailable.");
+          const activation = await tx.query(
+            `INSERT INTO induction_push_activations (subscription_id,revision)
+             VALUES ($1,$2) ON CONFLICT (subscription_id) DO UPDATE SET revision=EXCLUDED.revision,
+               activation_id=gen_random_uuid(),created_at=clock_timestamp()
+             WHERE induction_push_activations.revision<>EXCLUDED.revision RETURNING activation_id`,
+            [id, revision]
+          );
+          if (activation.rows[0]) {
+            const activationId = String(activation.rows[0].activation_id);
+            const work = await inductionWork(employeeId, tx);
+            await requireWriteCustody(binding);
+            for (const item of work) {
+              await tx.query(
+                `WITH receipt AS (INSERT INTO induction_push_receipts (subscription_id,activation_id,induction_id)
+                  VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING induction_id)
+                 INSERT INTO push_deliveries (subscription_id,revision,event_type,task_key,created_at,updated_at,available_at)
+                 SELECT $1,$4,'induction_work',$5,$6,$6,$6 FROM receipt`,
+                [
+                  id,
+                  activationId,
+                  item.id,
+                  revision,
+                  `${item.id}:${item.workRevision}:${activationId}`,
+                  now,
+                ]
+              );
+            }
+          }
+        } else if (inductionWork) {
+          await tx.query("DELETE FROM induction_push_activations WHERE subscription_id=$1", [id]);
+        }
         return { subscribed: true, events: [...events] };
       });
     },
@@ -208,11 +255,16 @@ export function createPushStore(database: EmailDatabase) {
     async currentSubscription(
       id: string,
       revision: string,
-      now: Date
+      now: Date,
+      activationId?: string
     ): Promise<StoredPushSubscription | null> {
       const { rows } = await database.query(
-        "SELECT * FROM push_subscriptions WHERE id=$1 AND revision=$2 AND expires_at>$3",
-        [id, revision, now]
+        `SELECT * FROM push_subscriptions WHERE id=$1 AND revision=$2 AND expires_at>$3${
+          activationId === undefined
+            ? ""
+            : " AND EXISTS (SELECT 1 FROM induction_push_activations a WHERE a.subscription_id=$1 AND a.revision=$2 AND a.activation_id::text=$4)"
+        }`,
+        activationId === undefined ? [id, revision, now] : [id, revision, now, activationId]
       );
       return rows[0] ? subscriptionFrom(rows[0]) : null;
     },
@@ -232,7 +284,10 @@ export function createPushStore(database: EmailDatabase) {
           `SELECT s.*,d.event_type,d.task_key FROM push_deliveries d
           JOIN push_subscriptions s ON s.id=d.subscription_id AND s.revision=d.revision
           WHERE d.id=$1 AND d.active AND d.state IN ('sending','accepted','ambiguous')
-          AND s.employee_id=$2 AND s.session_hash=$3 AND s.expires_at>$4 AND d.created_at>=$5`,
+          AND s.employee_id=$2 AND s.session_hash=$3 AND s.expires_at>$4 AND d.created_at>=$5
+          AND CASE WHEN d.event_type='induction_work' THEN EXISTS (
+            SELECT 1 FROM induction_push_activations a WHERE a.subscription_id=s.id AND a.revision=s.revision
+              AND a.activation_id::text=split_part(d.task_key,':',3)) ELSE TRUE END`,
           [deliveryId, employeeId, binding.hash, now, new Date(now.getTime() - 21_600_000)]
         );
         if (!rows[0]) return null;
@@ -314,6 +369,7 @@ export function createPushStore(database: EmailDatabase) {
       now: Date
     ): Promise<void> {
       if (
+        type === "induction_work" ||
         tasks.length > 5000 ||
         tasks.some(
           (task) =>

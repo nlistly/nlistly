@@ -37,7 +37,7 @@ export type HomeAction = {
   label: string;
   icon: string;
   count: number;
-  minRole: "user" | "recruiter" | "manager" | "admin";
+  minRole: "user" | "recruiter" | "manager" | "admin" | "induction";
 };
 
 export type HomeActionsResponse = {
@@ -80,13 +80,21 @@ export type HomeActionScheduleItem = {
   workflowStateName: string | null;
 };
 
+export type HomeActionInductionItem = {
+  id: number;
+  starterName: string;
+  plannedEmploymentStartDate: string | null;
+  plannedInductionStartDate: string | null;
+  pendingCount: number;
+  taskTitles: string[];
+};
 export type HomeActionItemsResponse =
+  | { kind: "induction"; items: HomeActionInductionItem[] }
   | { kind: "applicant"; items: HomeActionApplicantItem[] }
   | { kind: "interview"; items: HomeActionInterviewItem[] }
   | { kind: "schedule"; items: HomeActionScheduleItem[] };
 
-/** Each security tier includes the lower tiers' permissions. */
-export type SecurityRole = "user" | "recruiter" | "manager" | "admin";
+export type SecurityRole = "user" | "induction" | "recruiter" | "manager" | "admin";
 
 export type Permission =
   | "view:teams"
@@ -103,6 +111,7 @@ export type Permission =
   | "manage:settings"
   | "manage:question-bank"
   | "manage:interviews"
+  | "manage:induction"
   | "manage:people"
   | "manage:rar"
   | "manage:applicants"
@@ -127,6 +136,7 @@ const baseManager: Permission[] = [
   "manage:question-bank",
   "manage:review-decisions",
   "manage:teams",
+  "manage:induction",
 ];
 const baseAdmin: Permission[] = [
   ...baseManager,
@@ -142,13 +152,18 @@ const baseAdmin: Permission[] = [
 
 export const rolePermissions: Record<SecurityRole, Permission[]> = {
   user: baseUser,
+  induction: [...baseUser, "manage:induction"],
   recruiter: baseRecruiter,
   manager: baseManager,
   admin: baseAdmin,
 };
 
-/** Canonical least-to-most-privileged display order. */
-export const roleOrder: SecurityRole[] = ["user", "recruiter", "manager", "admin"];
+/** Canonical role list in display order. Action grants must use the permission matrix. */
+export const roleOrder: SecurityRole[] = ["user", "induction", "recruiter", "manager", "admin"];
+
+export function isSecurityRole(value: unknown): value is SecurityRole {
+  return roleOrder.some((role) => role === value);
+}
 
 /** Tier ceiling for employee edits; scope and self-edit checks are separate. */
 export function canEditEmployee(
@@ -165,8 +180,7 @@ export function hasPermission(
   role: SecurityRole | undefined | null,
   permission: Permission
 ): boolean {
-  if (!role) return false;
-  return rolePermissions[role]?.includes(permission) ?? false;
+  return isSecurityRole(role) && rolePermissions[role].includes(permission);
 }
 
 export type SecurityRoleInput = {
@@ -398,6 +412,7 @@ export type ApplicantUpdateInput = Omit<ApplicantInput, "applicantProfileId">;
 /** A recruitment identity, distinct from the applications made against RARs. */
 export type ApplicantProfileInput = { firstName: string; lastName: string };
 export type ApplicantProfile = ApplicantProfileInput & {
+  availableForEmployeeLink?: boolean;
   id: number;
   employeeId: number | null;
   employeeName: string | null;
@@ -1013,3 +1028,4 @@ export type WorkdayImportPreview = WorkdayImportSummary & {
 export * from "./recruitment/requisitionLinks.js";
 export * from "./recruitment/interviewCalendar.js";
 export * from "./recruitment/workday.js";
+export * from "./induction/induction.js";

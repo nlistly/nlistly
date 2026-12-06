@@ -43,11 +43,11 @@ function run(directory: string, values: Record<string, string>, args: string[] =
     env: { PATH: process.env.PATH, HOME: directory, TMPDIR: directory, ...values },
   });
 }
-function compose(directory: string) {
-  writeFileSync(
-    join(directory, "compose.yml"),
-    readFileSync(new URL("../../../../docker-compose.yml", import.meta.url), "utf8")
-  );
+function compose(
+  directory: string,
+  manifest = readFileSync(new URL("../../../../docker-compose.yml", import.meta.url), "utf8")
+) {
+  writeFileSync(join(directory, "compose.yml"), manifest);
   const result = spawnSync(
     "docker",
     [
@@ -81,7 +81,7 @@ function compose(directory: string) {
     services: {
       nlistly: {
         environment: Record<string, string>;
-        ports: Array<{ host_ip: string; target: number; published: string }>;
+        ports: Array<{ host_ip?: string; target: number; published: string }>;
       };
     };
   };
@@ -493,9 +493,9 @@ describe.runIf(process.env.RUN_DEPLOYMENT_COMPOSE_TESTS === "1")("Actual Compose
       const model = compose(directory);
       const actual = composeEnvironment(model);
       expect(model.services.nlistly.ports).toEqual([
-        expect.objectContaining({ host_ip: "127.0.0.1", published: "8080", target: 3000 }),
+        expect.objectContaining({ published: "8080", target: 3000 }),
       ]);
-      assertExact(actual, { NODE_ENV: "production", PORT: "3000", TRUST_PROXY: "0" });
+      assertExact(actual, { NODE_ENV: "production", PORT: "3000", TRUST_PROXY: "" });
       expect(readEmailConfig(actual).mode).toBe("disabled");
       const live = readEmailConfig({
         ...actual,
@@ -536,7 +536,7 @@ describe.runIf(process.env.RUN_DEPLOYMENT_COMPOSE_TESTS === "1")("Actual Compose
     expect(readdirSync(directory).sort()).toEqual([".env", "compose.yml"]);
   });
 
-  it("roundtrips every field exactly, including multiline PEM and shell metacharacters", () => {
+  it("roundtrips every materialized field through a Compose env_file without service overrides", () => {
     const directory = scratch();
     const literal = `  fictional 'apostrophes' "quotes" $HOME \${SYNTHETIC_MISSING} $$ \\n \\r \\t \\' \\\\ end\\  `;
     const values: Record<string, string> = {
@@ -569,7 +569,11 @@ describe.runIf(process.env.RUN_DEPLOYMENT_COMPOSE_TESTS === "1")("Actual Compose
       EMAIL_SOCKET_TIMEOUT_MS: "33000",
     };
     expect(run(directory, values).status).toBe(0);
-    const model = compose(directory);
+    // Test the serializer separately from the shipped service's token and port overrides.
+    const model = compose(
+      directory,
+      "services:\n  nlistly:\n    image: fictional/test\n    env_file: .env\n"
+    );
     assertExact(
       model.services.nlistly.environment,
       Object.fromEntries(
@@ -581,8 +585,9 @@ describe.runIf(process.env.RUN_DEPLOYMENT_COMPOSE_TESTS === "1")("Actual Compose
     );
     const actual = composeEnvironment(model);
     assertExact(actual, { ...values, NODE_ENV: "production", PORT: "3000" });
-    expect(model.services.nlistly.ports.map((port) => [port.published, port.target])).toEqual([
-      ["18443", 3000],
+    const shipped = compose(directory);
+    expect(shipped.services.nlistly.ports.map((port) => [port.published, port.target])).toEqual([
+      ["8080", 3000],
     ]);
     const config = readEmailConfig(actual);
     expect(config.mode).toBe("live");

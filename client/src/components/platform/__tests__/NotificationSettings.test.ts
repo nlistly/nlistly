@@ -156,6 +156,46 @@ function button(label: string) {
 }
 
 describe("real notification account settings", () => {
+  it("loads and saves only the signed-in operator's email preference even when push is disabled", async () => {
+    browser();
+    adoptSession({ ...account(), role: "induction" });
+    const requests = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/me/push") return response({ enabled: false, publicKey: null });
+      if (url === "/api/induction/preferences/email")
+        return response({ enabled: init?.method !== "PUT" });
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", requests);
+    wrapper = mount(User, {
+      attachTo: document.body,
+      global: { plugins: [createVuetify({ components })] },
+    });
+    await wrapper.get('[value="notifications"]').trigger("click");
+    await flushPromises();
+    const preference = wrapper
+      .findAll('input[type="checkbox"]')
+      .find((field) =>
+        field.element
+          .closest(".v-input")
+          ?.textContent?.includes("Include my outstanding induction work")
+      );
+    expect(preference).toBeDefined();
+    expect((preference!.element as HTMLInputElement).checked).toBe(true);
+    await preference!.setValue(false);
+    await flushPromises();
+    expect(
+      requests.mock.calls
+        .filter(([, init]) => init?.method === "PUT")
+        .map(([url, init]) => [url, JSON.parse(String(init?.body))])
+    ).toEqual([["/api/induction/preferences/email", { enabled: false }]]);
+    adoptSession({ ...account(43), role: "recruiter" });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("Include my outstanding induction work");
+    expect(
+      requests.mock.calls.filter(([url]) => url === "/api/induction/preferences/email")
+    ).toHaveLength(2);
+  });
+
   it("saves category changes and disables through the real controls without prompting again", async () => {
     const f = browser();
     const page = await mountSettings();
@@ -326,7 +366,7 @@ describe("real notification account settings", () => {
     expect(f.registration.pushManager.subscribe).not.toHaveBeenCalled();
   });
 
-  it("shows six default categories and enables only after a user action with verified readback", async () => {
+  it("keeps all six legacy defaults and leaves induction opt-in unchecked", async () => {
     const f = browser();
     const page = await mountSettings();
     expect(page.findAll("h2").map((heading) => heading.text())).toEqual([
@@ -335,10 +375,16 @@ describe("real notification account settings", () => {
     ]);
     expect(page.get('[role="status"]').text()).toContain("Not enabled");
     const checkboxes = page.findAll('input[type="checkbox"]');
-    expect(checkboxes).toHaveLength(6);
-    expect(checkboxes.every((checkbox) => (checkbox.element as HTMLInputElement).checked)).toBe(
-      true
-    );
+    expect(checkboxes).toHaveLength(7);
+    expect(checkboxes.map((checkbox) => (checkbox.element as HTMLInputElement).checked)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
     expect(Notification.requestPermission).not.toHaveBeenCalled();
     await button("Enable notifications").trigger("click");
     await flushPromises();

@@ -2,7 +2,12 @@ import { delegatedSdgScopeFixture } from "../../../__tests__/fixtures/organisati
 import request from "supertest";
 import type { RequestHandler } from "express";
 import { describe, expect, it, vi } from "vitest";
-import { defaultMenuSettings, type SecurityRole } from "@nlistly/shared";
+import {
+  defaultMenuSettings,
+  hasPermission,
+  visibleMenu,
+  type SecurityRole,
+} from "@nlistly/shared";
 import { createApp } from "../../../http/app.js";
 import type { EmployeeStore } from "../../../db/people/employees.js";
 vi.mock("../../../db/index.js", () => ({ db: undefined, checkDatabase: async () => false }));
@@ -41,6 +46,24 @@ async function client(role: SecurityRole | null) {
   return { app, agent, store };
 }
 describe("menu configuration HTTP boundary", () => {
+  it.each([
+    ["user", false, false],
+    ["recruiter", false, false],
+    ["induction", true, false],
+    ["manager", true, false],
+    ["admin", true, true],
+  ] as const)("gates both induction destinations for %s", (role, manage, settings) => {
+    const pages = visibleMenu(
+      defaultMenuSettings(),
+      ({ permission }) => !permission || hasPermission(role, permission)
+    );
+    expect(pages.find(({ id }) => id === "induction")?.to).toBe(manage ? "/induction" : undefined);
+    expect(
+      pages
+        .find(({ id }) => id === "group-settings")
+        ?.children.find(({ id }) => id === "induction-settings")?.to
+    ).toBe(settings ? "/admin/induction" : undefined);
+  });
   it("saves and reads the shared layout with stale-save protection", async () => {
     const { agent } = await client("admin");
     const input = defaultMenuSettings();
@@ -69,7 +92,7 @@ describe("menu configuration HTTP boundary", () => {
       expect(store.update).not.toHaveBeenCalled();
     }
   );
-  it.each(["user", "recruiter", "manager", null] as const)(
+  it.each(["user", "recruiter", "induction", "manager", null] as const)(
     "denies writes by %s without touching persistence",
     async (role) => {
       const { agent, store } = await client(role);

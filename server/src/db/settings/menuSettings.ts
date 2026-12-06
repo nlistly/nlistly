@@ -13,8 +13,23 @@ export type MenuSettingsStore = {
   resetContext: (username: string) => Promise<{ version: number } | undefined>;
   reset: (version: number, username: string) => Promise<MenuSettingsResult>;
 };
-function decode(row: typeof generalSettings.$inferSelect): MenuSettings {
-  const settings = { nodes: (row.value as { nodes: unknown }).nodes, version: row.version };
+function decode(row: typeof generalSettings.$inferSelect, upgrade = false): MenuSettings {
+  const stored = (row.value as { nodes?: unknown } | null)?.nodes;
+  let nodes = stored;
+  let version = row.version;
+  if (upgrade && Array.isArray(stored)) {
+    const ids = new Set(stored.map((node) => node?.id));
+    const additions = defaultMenuSettings().nodes.flatMap((node) =>
+      node.kind === "page" && !ids.has(node.id)
+        ? [{ ...node, parentId: ids.has(node.parentId) ? node.parentId : null }]
+        : []
+    );
+    if (additions.length) {
+      nodes = [...stored, ...additions];
+      version += 1;
+    }
+  }
+  const settings = { nodes, version };
   if (menuSettingsError(settings)) throw new Error("Invalid stored menu configuration");
   return settings as MenuSettings;
 }
@@ -72,7 +87,33 @@ export function createMenuSettingsStore(database = productionDb): MenuSettingsSt
         .select()
         .from(generalSettings)
         .where(eq(generalSettings.key, key));
-      return row ? decode(row) : defaultMenuSettings();
+      if (!row) return defaultMenuSettings();
+      const settings = decode(row, true);
+      if (settings.version === row.version) return settings;
+
+      // Another reader or an administrator could have changed the row since the first read.
+      return database.transaction(
+        async (tx) => {
+          const [current] = await tx
+            .select()
+            .from(generalSettings)
+            .where(eq(generalSettings.key, key))
+            .for("update");
+          if (!current) return defaultMenuSettings();
+          const upgraded = decode(current, true);
+          if (upgraded.version !== current.version) {
+            await tx
+              .update(generalSettings)
+              .set({
+                value: { ...(current.value as object), nodes: upgraded.nodes },
+                version: upgraded.version,
+              })
+              .where(eq(generalSettings.key, key));
+          }
+          return upgraded;
+        },
+        { isolationLevel: "read committed" }
+      );
     },
     async update(input, username) {
       return replace(input, username, false);
