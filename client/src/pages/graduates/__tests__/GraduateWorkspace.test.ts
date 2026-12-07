@@ -4,20 +4,36 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, ref } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
 import { components, createVuetify } from "vuetify/dist/vuetify.js";
-import type { GraduateWorkspace } from "@nlistly/shared";
+import {
+  defaultMenuSettings,
+  hasPermission,
+  visibleMenu,
+  type GraduateWorkspace,
+} from "@nlistly/shared";
+import GraduateProgrammeSettings from "../GraduateProgrammeSettings.vue";
 import GraduateWorkspacePage from "../GraduateWorkspace.vue";
 import { appRoutes } from "@/__tests__/appRoutes";
 import { resolveGuardDecision } from "@/lib/platform/authGuard";
 
+const settingsEmployeeId = ref<number | null>(5);
+const settingsRole = ref<"graduate" | "admin">("graduate");
+const settingsRevision = ref(0);
+
 vi.mock("@/composables/platform/useCurrentUser", () => ({
   useCurrentUser: () => ({
-    employeeId: ref(5),
-    sessionRevision: ref(0),
-    role: ref("graduate"),
-    can: () => true,
+    employeeId: settingsEmployeeId,
+    sessionRevision: settingsRevision,
+    role: settingsRole,
+    can: (permission: Parameters<typeof hasPermission>[1]) =>
+      hasPermission(settingsRole.value, permission),
   }),
 }));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  settingsEmployeeId.value = 5;
+  settingsRole.value = "graduate";
+  settingsRevision.value = 0;
+});
 
 const Panel = { template: "<div><slot /></div>" };
 const Select = defineComponent({
@@ -28,7 +44,7 @@ const Select = defineComponent({
   </select>`,
 });
 const stubs = {
-  "v-card": Panel,
+  "v-card": { template: "<div><slot /><slot name='append' /></div>" },
   "v-card-item": { template: "<div><slot /><slot name='append' /></div>" },
   "v-card-title": Panel,
   "v-card-text": Panel,
@@ -76,6 +92,37 @@ it("routes only graduate coordinators and administrators to the workspace", () =
     const result = resolveGuardDecision({ role, firstName: "Test" }, false, meta ?? {});
     expect(result.kind).toBe(role === "graduate" || role === "admin" ? "allow" : "redirect");
   }
+});
+
+it("routes only administrators to Grad Programme Settings", () => {
+  const route = appRoutes().find((route) => route.path === "/admin/graduates");
+  expect(readFileSync("src/main.ts", "utf8")).toMatch(
+    /path: "\/admin\/graduates",\s+component: GraduateProgrammeSettings,/
+  );
+  expect(route?.meta).toMatchObject({ requiresAuth: true, requiresPermission: "manage:settings" });
+  for (const role of ["user", "manager", "recruiter", "induction", "graduate", "admin"] as const) {
+    const result = resolveGuardDecision({ role, firstName: "Test" }, false, route?.meta ?? {});
+    expect(result.kind).toBe(role === "admin" ? "allow" : "redirect");
+  }
+});
+
+it("registers Grad Programme Settings under Settings and labels the workspace Induction", () => {
+  const menuFor = (role: "admin" | "graduate") =>
+    visibleMenu(
+      defaultMenuSettings(),
+      (page) => !page.permission || hasPermission(role, page.permission)
+    );
+
+  const admin = menuFor("admin");
+  expect(admin.find((page) => page.id === "group-settings")?.children).toContainEqual(
+    expect.objectContaining({
+      title: "Grad Programme Settings",
+      to: "/admin/graduates",
+      permission: "manage:settings",
+    })
+  );
+  expect(admin.find((page) => page.to === "/induction")?.title).toBe("Induction");
+  expect(JSON.stringify(menuFor("graduate"))).not.toContain("/admin/graduates");
 });
 
 it("allows an induction enrolment but disables activation for a graduate without a profile link", async () => {
@@ -628,7 +675,117 @@ it("shows and combines programme placement and current rotation filters", async 
   expect(rows().map((row) => row.get("td").text())).toEqual([planned.name, "No plan"]);
 });
 
+function mountSettings() {
+  return mount(GraduateProgrammeSettings, {
+    global: { stubs, plugins: [createVuetify({ components })] },
+  });
+}
+
+it("keeps template configuration out of the administrator's graduate workspace", async () => {
+  settingsRole.value = "admin";
+  const workspace = workspaceFixture();
+  workspace.canConfigureTemplates = true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(workspace))
+  );
+  const wrapper = mountWorkspace();
+  await flushPromises();
+  expect(wrapper.get("tbody tr").text()).toContain("Unlinked graduate");
+  expect(wrapper.text()).not.toContain("Programme templates");
+  expect(wrapper.text()).not.toContain("Create template");
+});
+
+it("does not fetch settings for a graduate coordinator or an admin without an employee identity", async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const wrapper = mountSettings();
+  await flushPromises();
+  expect(wrapper.text()).not.toContain("Create template");
+  settingsEmployeeId.value = null;
+  settingsRole.value = "admin";
+  await flushPromises();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it("discards a previous identity's settings read after a session change", async () => {
+  settingsRole.value = "admin";
+  const stale = deferredResponse();
+  const workspace = workspaceFixture();
+  workspace.canConfigureTemplates = true;
+  const fetcher = vi
+    .fn<(url: string, init?: RequestInit) => Promise<Response>>()
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(Response.json(workspace));
+  vi.stubGlobal("fetch", fetcher);
+  const wrapper = mountSettings();
+  settingsEmployeeId.value = 6;
+  await flushPromises();
+  expect(fetcher.mock.calls.map(([url, init]) => [url, init?.headers])).toEqual([
+    ["/api/graduates", { "X-Expected-Employee-Id": "5" }],
+    ["/api/graduates", { "X-Expected-Employee-Id": "6" }],
+  ]);
+  expect(wrapper.text()).toContain("Create template");
+  stale.resolve(Response.json(workspaceFixture()));
+  await flushPromises();
+  expect(wrapper.text()).toContain("Create template");
+  settingsRole.value = "graduate";
+  await flushPromises();
+  expect(wrapper.text()).not.toContain("Create template");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("does not refresh or close the next identity's editor after a stale save", async () => {
+  settingsRole.value = "admin";
+  const workspace = workspaceFixture();
+  workspace.canConfigureTemplates = true;
+  workspace.templates = [
+    {
+      id: 3,
+      revision: 8,
+      orgUnitId: 10,
+      name: "Engineering current",
+      enabled: true,
+      steps: [{ title: "Rotation", months: 6 }],
+    },
+  ];
+  const stale = deferredResponse();
+  const fetcher = vi.fn((url: string) => {
+    if (url === "/api/graduates/commands") return stale.promise;
+    expect(url).toBe("/api/graduates");
+    return Promise.resolve(Response.json(workspace));
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const wrapper = mountSettings();
+  await flushPromises();
+  const open = () => wrapper.get('button[aria-label="Edit Engineering current"]').trigger("click");
+  await open();
+  await wrapper.get("form").trigger("submit");
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    "/api/graduates",
+    "/api/graduates/commands",
+  ]);
+
+  settingsEmployeeId.value = 6;
+  await flushPromises();
+  expect(wrapper.find("form").exists()).toBe(false);
+  await open();
+  stale.resolve(Response.json({ id: 3 }));
+  await flushPromises();
+  expect(wrapper.find("form").exists()).toBe(true);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
 it("requires explicit acknowledgement of the named active template for creation and reactivation", async () => {
+  settingsRole.value = "admin";
   const workspace = workspaceFixture();
   workspace.canConfigureTemplates = true;
   workspace.departments.push({ id: 20, name: "Operations" });
@@ -637,17 +794,31 @@ it("requires explicit acknowledgement of the named active template for creation 
     { id: 3, revision: 8, orgUnitId: 10, name: "Engineering current", enabled: true, steps },
     { id: 4, revision: 2, orgUnitId: 10, name: "Engineering previous", enabled: false, steps },
     { id: 5, revision: 1, orgUnitId: 20, name: "Operations current", enabled: true, steps },
+    { id: 8, revision: 1, orgUnitId: null, name: "Historical engineering", enabled: false, steps },
   ];
   const fetcher = vi.fn(async (url: string, _init?: RequestInit) =>
     Response.json(url === "/api/graduates" ? workspace : { id: 6 })
   );
   vi.stubGlobal("fetch", fetcher);
-  const wrapper = mountWorkspace();
+  const wrapper = mountSettings();
   await flushPromises();
+  expect(wrapper.get("h1").text()).toBe("Grad Programme Settings");
+  expect(wrapper.text()).toContain("Engineering · Disabled");
+  expect(wrapper.text()).toContain("Historical (unscoped)");
+  await wrapper.get('button[aria-label="View Historical engineering"]').trigger("click");
+  expect(wrapper.get("form").find('button[type="submit"]').exists()).toBe(false);
+  expect(wrapper.get("form").get('input[type="text"]').attributes("disabled")).toBeDefined();
+  await wrapper.get("form").trigger("submit");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await wrapper
+    .get("form")
+    .findAll("button")
+    .find((button) => button.text() === "Close")!
+    .trigger("click");
   const open = () =>
     wrapper
       .findAll("button")
-      .find((item) => item.text() === "Programme templates")!
+      .find((item) => item.text() === "Create template")!
       .trigger("click");
   const submit = () => wrapper.get<HTMLButtonElement>('button[type="submit"]');
   const department = () => wrapper.get('select[aria-label="Programme department"]');
@@ -681,8 +852,7 @@ it("requires explicit acknowledgement of the named active template for creation 
     expectedActive: { id: 3, revision: 8 },
   });
 
-  await open();
-  await wrapper.get('select[aria-label^="Existing template"]').setValue("4");
+  await wrapper.get('button[aria-label="Edit Engineering previous"]').trigger("click");
   expect(department().attributes("disabled")).toBeDefined();
   await wrapper.get('input[aria-label="Available for new assignments"]').setValue(true);
   expect(submit().element.disabled).toBe(true);

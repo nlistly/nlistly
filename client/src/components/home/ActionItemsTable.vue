@@ -7,33 +7,62 @@
 
   <action-items-empty-state v-else-if="rows.length === 0" />
 
-  <v-data-table
-    v-else-if="action.id === 'graduate-rotation-placement'"
-    :headers="graduatePlacementHeaders"
-    :items="graduatePlacements"
-    item-value="rotationId"
-    :items-per-page="10">
-    <template #item="{ item }">
-      <tr>
-        <td>{{ item.graduateName }}</td>
-        <td>{{ item.title }}</td>
-        <td>{{ item.startsOn }}</td>
-        <td>
-          <v-btn
-            size="small"
-            variant="tonal"
-            :to="
-              homeActionTargetUrl(
-                `/graduates?graduate=${item.graduateId}#rotation-${item.rotationId}`,
-                context
-              )
-            ">
-            Open rotation
-          </v-btn>
-        </td>
-      </tr>
-    </template>
-  </v-data-table>
+  <v-card v-else-if="action.id === graduateEnrolmentAction.id" variant="outlined" class="mb-8">
+    <v-data-table
+      :headers="graduateEnrolmentHeaders"
+      :items="graduateEnrolments"
+      item-value="graduateId"
+      :items-per-page="10">
+      <template #item="{ item }">
+        <tr>
+          <td>{{ item.graduateName }}</td>
+          <td>{{ item.needs.map((need) => graduateEnrolmentLabels[need]).join(" · ") }}</td>
+          <td>
+            <v-btn
+              size="small"
+              variant="tonal"
+              :to="homeActionTargetUrl(`/graduates?graduate=${item.graduateId}`, context)">
+              Open graduate
+            </v-btn>
+          </td>
+        </tr>
+      </template>
+    </v-data-table>
+  </v-card>
+
+  <v-card
+    v-else-if="
+      action.id === graduatePlacementAction.id || action.id === graduateUpcomingRotationsAction.id
+    "
+    variant="outlined"
+    class="mb-8">
+    <v-data-table
+      :headers="graduatePlacementHeaders"
+      :items="graduatePlacements"
+      item-value="rotationId"
+      :items-per-page="10">
+      <template #item="{ item }">
+        <tr>
+          <td>{{ item.graduateName }}</td>
+          <td>{{ item.title }}</td>
+          <td>{{ item.startsOn }}</td>
+          <td>
+            <v-btn
+              size="small"
+              variant="tonal"
+              :to="
+                homeActionTargetUrl(
+                  `/graduates?graduate=${item.graduateId}#rotation-${item.rotationId}`,
+                  context
+                )
+              ">
+              Open rotation
+            </v-btn>
+          </td>
+        </tr>
+      </template>
+    </v-data-table>
+  </v-card>
 
   <v-card v-else-if="action.id === 'induction-work'" variant="outlined" class="mb-8">
     <template #title>
@@ -215,10 +244,16 @@ import type {
   HomeAction,
   HomeActionInductionItem,
   HomeActionContext,
+  GraduateEnrolmentItem,
   GraduatePlacementReminder,
   HomeActionApplicantItem,
   HomeActionInterviewItem,
   HomeActionScheduleItem,
+} from "@nlistly/shared";
+import {
+  graduateEnrolmentAction,
+  graduatePlacementAction,
+  graduateUpcomingRotationsAction,
 } from "@nlistly/shared";
 import LoadingIndicator from "../common/LoadingIndicator.vue";
 import NoticeMessage from "../common/NoticeMessage.vue";
@@ -236,11 +271,23 @@ const props = withDefaults(
       | HomeActionInterviewItem[]
       | HomeActionScheduleItem[]
       | HomeActionInductionItem[]
+      | GraduateEnrolmentItem[]
       | GraduatePlacementReminder[]
       | null;
   }>(),
   { items: null, context: "visible" }
 );
+const graduateEnrolments = computed(() => (props.items ?? []) as GraduateEnrolmentItem[]);
+const graduateEnrolmentHeaders = [
+  { title: "Graduate", key: "graduateName" },
+  { title: "Outstanding work", key: "needs", sortable: false },
+  { title: "Action", key: "action", sortable: false },
+];
+const graduateEnrolmentLabels = {
+  "employee-link": "Link to an active employee",
+  programme: "Assign programme",
+  induction: "Enrol into induction",
+} satisfies Record<GraduateEnrolmentItem["needs"][number], string>;
 const graduatePlacements = computed(() => (props.items ?? []) as GraduatePlacementReminder[]);
 const graduatePlacementHeaders = [
   { title: "Graduate", key: "graduateName" },

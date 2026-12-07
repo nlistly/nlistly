@@ -1,20 +1,5 @@
 <template>
-  <div class="d-flex flex-wrap justify-space-between align-start ga-3">
-    <div>
-      <PageHeader
-        title="Graduates"
-        subtitle="Manage graduate programmes, rotations and placement." />
-    </div>
-    <div class="d-flex flex-wrap ga-2 mb-4">
-      <v-btn
-        v-if="data?.canConfigureTemplates"
-        variant="tonal"
-        :disabled="disabled"
-        @click="openTemplates">
-        Programme templates
-      </v-btn>
-    </div>
-  </div>
+  <PageHeader title="Graduates" subtitle="Manage graduate programmes, rotations and placement." />
   <notice-message v-if="error" type="error">{{ error }}</notice-message>
   <loading-indicator v-if="loading && !data" />
 
@@ -254,83 +239,7 @@
             label="Induction cohort"
             :disabled="disabled" />
 
-          <template v-if="editor === 'template'">
-            <v-select
-              v-model="editTemplateId"
-              :items="templateOptions"
-              item-title="label"
-              item-value="id"
-              label="Existing template (leave blank to create)"
-              clearable
-              :disabled="disabled"
-              @update:model-value="loadTemplate" />
-            <v-select
-              v-model="template.orgUnitId"
-              :items="data.departments"
-              item-title="name"
-              item-value="id"
-              label="Programme department"
-              :disabled="disabled || editTemplateId !== null" />
-            <v-text-field
-              v-model="template.name"
-              label="Programme name"
-              maxlength="150"
-              :disabled="disabled || legacyTemplate"
-              required />
-            <v-checkbox
-              v-model="template.enabled"
-              label="Available for new assignments"
-              :disabled="disabled || legacyTemplate" />
-            <v-checkbox
-              v-if="replacement"
-              :key="replacementKey ?? undefined"
-              :model-value="acknowledgedReplacement === replacementKey"
-              :label="`I confirm replacing ${replacement.name} as the active template for ${departmentName(replacement.orgUnitId!)}.`"
-              :disabled="disabled"
-              @update:model-value="acknowledgedReplacement = $event ? replacementKey : null" />
-            <div
-              v-for="(step, index) in template.steps"
-              :key="index"
-              class="d-flex flex-wrap align-start ga-2">
-              <v-text-field
-                v-model="step.title"
-                :label="`Rotation ${index + 1} title`"
-                maxlength="150"
-                required
-                :disabled="disabled || legacyTemplate" />
-              <v-text-field
-                v-model.number="step.months"
-                label="Default months"
-                type="number"
-                min="1"
-                max="36"
-                step="1"
-                required
-                :disabled="disabled || legacyTemplate" />
-              <v-btn
-                icon="mdi-arrow-up"
-                variant="text"
-                size="small"
-                :aria-label="`Move rotation ${index + 1} up`"
-                :disabled="disabled || legacyTemplate || index === 0"
-                @click="moveStep(index)" />
-              <v-btn
-                icon="mdi-close"
-                variant="text"
-                size="small"
-                :aria-label="`Remove rotation ${index + 1}`"
-                :disabled="disabled || legacyTemplate || template.steps.length < 2"
-                @click="template.steps.splice(index, 1)" />
-            </div>
-            <v-btn
-              variant="text"
-              :disabled="disabled || legacyTemplate || template.steps.length >= 12"
-              @click="template.steps.push({ title: '', months: 6 })">
-              Add rotation
-            </v-btn>
-          </template>
-
-          <template v-else-if="editor === 'plan' || editor === 'reschedule'">
+          <template v-if="editor === 'plan' || editor === 'reschedule'">
             <v-select
               v-if="editor === 'plan'"
               v-model="planTemplateId"
@@ -450,7 +359,6 @@ import type {
   GraduateCommand,
   GraduateRotation,
   GraduateRotationInput,
-  GraduateTemplateInput,
   GraduateTemplateStep,
   GraduateWorkspace,
 } from "@nlistly/shared";
@@ -462,7 +370,6 @@ import PageHeader from "@/components/common/PageHeader.vue";
 type Editor =
   | "enrol"
   | "assign-induction-cohort"
-  | "template"
   | "plan"
   | "reschedule"
   | "start"
@@ -502,17 +409,6 @@ const enrolEmployee = ref<number | null>(null);
 const startInduction = ref(false);
 const cohortId = ref<number | null>(null);
 const inductionGraduateId = ref<number | null>(null);
-const editTemplateId = ref<number | null>(null);
-const blankTemplate = (): Omit<GraduateTemplateInput, "orgUnitId"> & {
-  orgUnitId: number | null;
-} => ({
-  orgUnitId: null,
-  name: "",
-  enabled: true,
-  steps: [{ title: "", months: 6 }],
-});
-const template = ref(blankTemplate());
-const acknowledgedReplacement = ref<string | null>(null);
 const planTemplateId = ref<number | null>(null);
 const plan = ref<DraftRotation[]>([]);
 const activeRotationId = ref<number | null>(null);
@@ -523,14 +419,12 @@ const withdrawalReason = ref("");
 function reset() {
   withdrawalReason.value = "";
   tab.value = "all";
-  acknowledgedReplacement.value = null;
   selectedId.value = null;
   query.value = null;
   placementFilter.value = rotationFilter.value = null;
   editor.value = null;
   enrolEmployee.value =
     cohortId.value =
-    editTemplateId.value =
     planTemplateId.value =
     activeRotationId.value =
     finalTeamId.value =
@@ -538,7 +432,6 @@ function reset() {
       null;
   startInduction.value = false;
   inductionGraduateId.value = null;
-  template.value = blankTemplate();
   plan.value = [];
   originalRotation.value = null;
 }
@@ -700,40 +593,9 @@ watch(
 const enabledTemplates = computed(() =>
   activeTemplates.value.filter((row) => row.orgUnitId === graduate.value?.programmeOrgUnitId)
 );
-const editTemplate = computed(() =>
-  data.value?.templates.find((row) => row.id === editTemplateId.value)
-);
-const legacyTemplate = computed(() => editTemplate.value?.orgUnitId === null);
-const seenActive = computed(() =>
-  activeTemplates.value.find((row) => row.orgUnitId === template.value.orgUnitId)
-);
-const replacement = computed(() =>
-  template.value.enabled && seenActive.value?.id !== editTemplateId.value
-    ? seenActive.value
-    : undefined
-);
-const replacementKey = computed(() =>
-  replacement.value
-    ? `${replacement.value.orgUnitId}/${replacement.value.id}/${replacement.value.revision}`
-    : null
-);
-watch(
-  replacementKey,
-  () => {
-    acknowledgedReplacement.value = null;
-  },
-  { flush: "sync" }
-);
 function departmentName(id: number) {
   return data.value?.departments.find((row) => row.id === id)?.name ?? `Department #${id}`;
 }
-const templateOptions = computed(
-  () =>
-    data.value?.templates.map((row) => ({
-      ...row,
-      label: `${row.name} · ${row.orgUnitId === null ? "Historical (unscoped)" : departmentName(row.orgUnitId)}${row.enabled ? " · Active" : ""}`,
-    })) ?? []
-);
 const nextRotation = computed(() => graduate.value?.rotations.find((row) => !row.completedAt));
 const programmeOpen = computed(
   () => !!graduate.value && !graduate.value.placedAt && !graduate.value.withdrawal
@@ -787,7 +649,6 @@ const dateLabel = (instant: string) => new Date(instant).toLocaleDateString();
 const titles: Record<Editor, string> = {
   enrol: "Enrol employee",
   "assign-induction-cohort": "Enroll into induction",
-  template: "Save template",
   plan: "Assign programme",
   reschedule: "Save planned rotation",
   start: "Start rotation",
@@ -819,29 +680,6 @@ function openInductionCohort() {
   inductionGraduateId.value = graduate.value!.id;
   cohortId.value = null;
   openEditor("assign-induction-cohort");
-}
-function openTemplates() {
-  editTemplateId.value = null;
-  loadTemplate();
-  openEditor("template");
-}
-function loadTemplate() {
-  const row = editTemplate.value;
-  acknowledgedReplacement.value = null;
-  template.value = row
-    ? {
-        orgUnitId: row.orgUnitId,
-        name: row.name,
-        enabled: row.enabled,
-        steps: row.steps.map((step) => ({ ...step })),
-      }
-    : blankTemplate();
-}
-function moveStep(index: number) {
-  if (index > 0) {
-    const [step] = template.value.steps.splice(index, 1);
-    if (step) template.value.steps.splice(index - 1, 0, step);
-  }
 }
 function openPlan() {
   planTemplateId.value = enabledTemplates.value.length === 1 ? enabledTemplates.value[0]!.id : null;
@@ -962,32 +800,6 @@ function buildCommand(): GraduateCommand | undefined {
           ...(startInduction.value && cohortId.value ? { inductionCohortId: cohortId.value } : {}),
         };
       break;
-    case "template": {
-      const draft = template.value;
-      const row = editTemplate.value;
-      const active = seenActive.value;
-      if (
-        draft.orgUnitId !== null &&
-        (!replacement.value || acknowledgedReplacement.value === replacementKey.value) &&
-        draft.name.trim() &&
-        draft.steps.every(
-          (step) =>
-            step.title.trim() &&
-            Number.isInteger(step.months) &&
-            step.months >= 1 &&
-            step.months <= 36
-        )
-      )
-        return {
-          kind: "template",
-          template: { ...draft, orgUnitId: draft.orgUnitId },
-          ...(draft.enabled && !row?.enabled
-            ? { expectedActive: active ? { id: active.id, revision: active.revision } : null }
-            : {}),
-          ...(row ? { id: row.id, revision: row.revision } : {}),
-        };
-      break;
-    }
     case "plan": {
       const selectedTemplate = enabledTemplates.value.find(
         (item) => item.id === planTemplateId.value

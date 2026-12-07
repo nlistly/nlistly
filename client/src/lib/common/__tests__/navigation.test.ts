@@ -1,7 +1,68 @@
 import { describe, expect, it } from "vitest";
-import { defaultMenuSettings, menuSettingsError, visibleMenu, MENU_PAGES } from "@nlistly/shared";
+import {
+  defaultMenuSettings,
+  menuSettingsError,
+  visibleMenu,
+  MENU_GROUP_ICONS,
+  MENU_PAGES,
+} from "@nlistly/shared";
 
 describe("shared menu configuration", () => {
+  it("groups the default menu destinations in the configured drawer order", () => {
+    const settings = defaultMenuSettings();
+    expect(menuSettingsError(settings)).toBeNull();
+    expect(
+      visibleMenu(settings, () => true).map(({ id, title, icon, expanded, children }) =>
+        children.length ? [title, icon, expanded, children.map((child) => child.id)] : id
+      )
+    ).toEqual([
+      "home",
+      "induction",
+      "graduates",
+      ["People", "mdi-account-group-outline", false, ["employees", "teams", "org"]],
+      [
+        "Recruitment",
+        "mdi-briefcase-variant-outline",
+        false,
+        ["recruitment", "applicants", "interviews", "reports"],
+      ],
+      [
+        "Capability",
+        "mdi-star-outline",
+        false,
+        ["capability", "capability-team", "capability-discipline"],
+      ],
+      [
+        "Settings",
+        "mdi-cog-outline",
+        false,
+        [
+          "admin",
+          "questions",
+          "capability-settings",
+          "induction-settings",
+          "graduate-settings",
+          "roles",
+          "menu",
+          "feedback",
+        ],
+      ],
+      [
+        "Import/Export",
+        "mdi-database-export-outline",
+        false,
+        ["workday-import", "historical-import", "employee-import", "export"],
+      ],
+    ]);
+  });
+
+  it("offers each icon value only once even when multiple pages share it", () => {
+    const options = MENU_GROUP_ICONS.map(({ value }) => value);
+    const repeated = options.filter((value, index) => options.indexOf(value) !== index);
+    expect(repeated).toEqual([]);
+    expect(options).toEqual(expect.arrayContaining(MENU_PAGES.map(({ icon }) => icon)));
+  });
+
   it("registers the feedback inbox as administrator-only navigation", () => {
     expect(MENU_PAGES.find((page) => page.id === "feedback")).toMatchObject({
       to: "/admin/feedback",

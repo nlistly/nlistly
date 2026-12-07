@@ -40,6 +40,7 @@ import Reports from "./pages/recruitment/Reports.vue";
 import Org from "./pages/organisation/Org.vue";
 import Teams from "./pages/organisation/Teams.vue";
 import DataTransfer from "./pages/transfer/DataTransfer.vue";
+import GraduateProgrammeSettings from "./pages/graduates/GraduateProgrammeSettings.vue";
 import GraduateWorkspace from "./pages/graduates/GraduateWorkspace.vue";
 import InductionWorkspace from "./pages/induction/InductionWorkspace.vue";
 import InductionDetail from "./pages/induction/InductionDetail.vue";
@@ -179,6 +180,11 @@ const router = createRouter({
       path: "/induction/:id",
       component: InductionDetail,
       meta: { requiresAuth: true, requiresPermission: "manage:induction" },
+    },
+    {
+      path: "/admin/graduates",
+      component: GraduateProgrammeSettings,
+      meta: { requiresAuth: true, requiresPermission: "manage:settings" },
     },
     {
       path: "/admin/induction",

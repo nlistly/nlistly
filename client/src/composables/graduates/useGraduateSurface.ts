@@ -1,8 +1,8 @@
 import { onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import type { GraduateCommand, GraduateWorkspace } from "@nlistly/shared";
+import type { GraduateCommand, GraduateWorkspace, Permission } from "@nlistly/shared";
 import { useCurrentUser } from "@/composables/platform/useCurrentUser";
 
-export function useGraduateSurface(reset: () => void) {
+export function useGraduateSurface(reset: () => void, permission: Permission = "manage:graduates") {
   const session = useCurrentUser();
   const url = "/api/graduates";
   const data = shallowRef<GraduateWorkspace | null>(null);
@@ -10,7 +10,7 @@ export function useGraduateSurface(reset: () => void) {
   const busy = ref(false);
   const error = ref("");
   let generation = 0;
-  const allowed = () => session.employeeId.value !== null && session.can("manage:graduates");
+  const allowed = () => session.employeeId.value !== null && session.can(permission);
 
   async function responseError(response: Response) {
     const body = (await response.json().catch(() => null)) as { error?: string } | null;

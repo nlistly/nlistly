@@ -559,12 +559,15 @@ describe("ActionItemsTable - final-assessments branch", () => {
   });
 });
 
-it("links each graduate placement reminder to its graduate and exact rotation", () => {
+it.each([
+  ["graduate-rotation-placement", "Graduate rotations to assign", "Open rotation"],
+  ["graduate-upcoming-rotations", "Upcoming graduate rotations", "Open rotation"],
+])("links %s to its graduate and exact rotation", (id, label, linkLabel) => {
   const wrapper = mount(ActionItemsTable, {
     props: {
       action: {
-        id: "graduate-rotation-placement",
-        label: "Graduate rotations to assign",
+        id,
+        label,
         icon: "mdi-calendar-account-outline",
         minRole: "graduate",
         count: 1,
@@ -588,5 +591,29 @@ it("links each graduate placement reminder to its graduate and exact rotation", 
   expect(row.text()).toContain("Ari Graduate");
   expect(row.text()).toContain("Systems");
   expect(row.text()).toContain("2027-01-25");
+  expect(row.get("a").text()).toBe(linkLabel);
   expect(row.get("a").attributes("href")).toBe("/graduates?graduate=73&context=mine#rotation-101");
+});
+
+it("shows the remaining enrolment tasks and links to the graduate record", () => {
+  const wrapper = mount(ActionItemsTable, {
+    props: {
+      action: {
+        id: "graduate-enrolment",
+        label: "Graduates to enrol",
+        icon: "mdi-account-plus-outline",
+        minRole: "graduate",
+        count: 1,
+      },
+      loading: false,
+      errorMessage: null,
+      items: [{ graduateId: 73, graduateName: "Ari Graduate", needs: ["programme", "induction"] }],
+    },
+    global: { plugins: [router], stubs: STUBS },
+  });
+  const row = wrapper.get("tbody tr");
+  expect(row.text()).toContain("Ari Graduate");
+  expect(row.text()).toContain("Assign programme");
+  expect(row.text()).toContain("Enrol into induction");
+  expect(row.get("a").attributes("href")).toBe("/graduates?graduate=73");
 });

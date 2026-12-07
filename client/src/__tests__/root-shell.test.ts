@@ -408,7 +408,9 @@ describe("navigation drawer is role-gated", () => {
     expect(wrapper.find('[to="/teams"]').exists()).toBe(true);
     expect(wrapper.find('[to="/data-transfer/historical-import"]').exists()).toBe(role === "admin");
     expect(wrapper.find('[to="/data-transfer/export"]').exists()).toBe(role === "admin");
+    expect(wrapper.find('nav [to="/recruitment"]').exists()).toBe(expected.Recruitment);
     for (const [title, visible] of Object.entries(expected)) {
+      if (title === "Recruitment") continue; // The group can be visible through Interviews alone.
       const label = title === "Reports" ? "Recruitment Reporting" : title;
       if (visible) expect(text).toContain(label);
       else expect(text).not.toContain(label);

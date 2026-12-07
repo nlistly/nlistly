@@ -17,13 +17,18 @@ import type {
 } from "@nlistly/shared";
 import {
   OFFER_STATE,
+  graduateEnrolmentAction,
   graduatePlacementAction,
+  graduateUpcomingRotationsAction,
   roleOrder,
   capabilityHomeActions,
   adminHomeActions,
   hasPermission,
 } from "@nlistly/shared";
-import { listHomeGraduatePlacementReminders } from "../graduates/read.js";
+import {
+  listHomeGraduateEnrolments,
+  listHomeGraduatePlacementReminders,
+} from "../graduates/read.js";
 import { countInductionWork, listHomeInductionItems } from "../induction/notificationTasks.js";
 import {
   createCapabilityHomeReader,
@@ -134,7 +139,12 @@ export const ACTION_MIN_ROLE: Record<HomeActionId, SecurityRole> = {
 };
 
 export function canRoleSeeAction(role: SecurityRole | null, id: string): boolean {
-  if (id === graduatePlacementAction.id) return hasPermission(role, "manage:graduates");
+  if (
+    id === graduateEnrolmentAction.id ||
+    id === graduatePlacementAction.id ||
+    id === graduateUpcomingRotationsAction.id
+  )
+    return hasPermission(role, "manage:graduates");
   if (id === "induction-work") return hasPermission(role, "manage:induction");
   const minRole = ACTION_MIN_ROLE[id as HomeActionId];
   if (!minRole) return false;
@@ -743,10 +753,22 @@ export function createHomeActionStore(
               });
           }
       }
-      if (!counters && canRoleSeeAction(role, graduatePlacementAction.id)) {
-        const pending = await listHomeGraduatePlacementReminders(db, employeeId, now);
-        if (pending.length)
-          actions.push({ ...graduatePlacementAction, count: pending.length, minRole: "graduate" });
+      if (!counters && hasPermission(role, "manage:graduates")) {
+        for (const [action, kind] of [
+          [graduatePlacementAction, "unassigned"],
+          [graduateUpcomingRotationsAction, "upcoming"],
+        ] as const) {
+          const pending = await listHomeGraduatePlacementReminders(db, employeeId, now, kind);
+          if (pending.length)
+            actions.push({ ...action, count: pending.length, minRole: "graduate" });
+        }
+        const enrolments = await listHomeGraduateEnrolments(db, employeeId);
+        if (enrolments.length)
+          actions.push({
+            ...graduateEnrolmentAction,
+            count: enrolments.length,
+            minRole: "graduate",
+          });
       }
       if (!counters && hasPermission(role, "manage:induction")) {
         const pending = await countInductionWork(db, employeeId);
@@ -768,10 +790,17 @@ export function createHomeActionStore(
       now = new Date(),
       context = "visible"
     ): Promise<HomeActionItemsResponse> {
-      if (id === graduatePlacementAction.id)
+      if (id === graduateEnrolmentAction.id)
+        return { kind: id, items: await listHomeGraduateEnrolments(db, employeeId) };
+      if (id === graduatePlacementAction.id || id === graduateUpcomingRotationsAction.id)
         return {
-          kind: "graduate-rotation-placement",
-          items: await listHomeGraduatePlacementReminders(db, employeeId, now),
+          kind: id,
+          items: await listHomeGraduatePlacementReminders(
+            db,
+            employeeId,
+            now,
+            id === graduatePlacementAction.id ? "unassigned" : "upcoming"
+          ),
         };
       if (id === "induction-work")
         return {

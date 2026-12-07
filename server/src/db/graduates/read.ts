@@ -1,8 +1,9 @@
-import { and, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   hasPermission,
   roleOrder,
+  type GraduateEnrolmentItem,
   type GraduatePlacementReminder,
   type GraduateWorkspace,
 } from "@nlistly/shared";
@@ -21,8 +22,36 @@ const r = s.graduateRotations;
 const t = s.graduateTemplates;
 const e = s.employees;
 const p = s.applicantProfiles;
-const placementRoles = roleOrder.filter((role) => hasPermission(role, "manage:graduates"));
+const graduateRoles = roleOrder.filter((role) => hasPermission(role, "manage:graduates"));
+const operator = alias(e, "graduate_operator");
+const homeGraduateAccess = (actor: number) => sql`exists (
+  select 1 from ${e} as ${operator}
+  where ${and(
+    eq(operator.id, actor),
+    eq(operator.disabled, false),
+    ne(operator.namecode, ""),
+    inArray(operator.securityRole, graduateRoles)
+  )}
+)`;
 const name = (first: string, last: string) => `${first} ${last}`.trim();
+
+function currentInductionMembership(reader: Database | Tx) {
+  const induction = s.inductions;
+  const cohort = s.inductionCohorts;
+  // The display and assignment use the same source identity and run precedence.
+  return reader
+    .select({
+      cohortId: induction.cohortId,
+      cohortName: cohort.name,
+      lifecycle: induction.lifecycle,
+    })
+    .from(induction)
+    .leftJoin(cohort, eq(cohort.id, induction.cohortId))
+    .where(graduateInductionMatch(g.sourceApplicationId, g.sourceEmployeeId))
+    .orderBy(...graduateInductionOrder())
+    .limit(1)
+    .as("graduate_induction_membership");
+}
 
 export async function readGraduateWorkspace(
   tx: Tx,
@@ -31,17 +60,7 @@ export async function readGraduateWorkspace(
 ): Promise<GraduateWorkspace> {
   const manual = alias(e, "graduate_manual_employee");
   const linked = alias(e, "graduate_linked_employee");
-  const induction = s.inductions;
-  const cohort = s.inductionCohorts;
-  // The display and assignment use the same source identity and run precedence.
-  const inductionMembership = tx
-    .select({ cohortName: cohort.name, lifecycle: induction.lifecycle })
-    .from(induction)
-    .leftJoin(cohort, eq(cohort.id, induction.cohortId))
-    .where(graduateInductionMatch(g.sourceApplicationId, g.sourceEmployeeId))
-    .orderBy(...graduateInductionOrder())
-    .limit(1)
-    .as("graduate_induction_membership");
+  const inductionMembership = currentInductionMembership(tx);
   const rows = await tx
     .select({
       id: g.id,
@@ -203,7 +222,8 @@ export async function readGraduateWorkspace(
 async function listPlacementReminders(
   reader: Database | Tx,
   now: Date,
-  homeActor?: number
+  homeActor?: number,
+  kind: "unassigned" | "upcoming" = "unassigned"
 ): Promise<GraduatePlacementReminder[]> {
   const earlier = alias(r, "earlier_unstarted");
   const org = s.organisationControl;
@@ -227,29 +247,89 @@ async function listPlacementReminders(
         isNull(g.placedAt),
         isNull(g.withdrawnAt),
         isNull(r.startedAt),
-        isNull(r.leadId),
+        kind === "unassigned" ? isNull(r.leadId) : isNotNull(r.leadId),
+        kind === "upcoming" ? sql`${r.startsOn} >= ${today}` : undefined,
         sql`${r.startsOn} <= ${today} + 21`,
         sql`not exists (select 1 from ${r} as ${earlier}
         where ${earlier.graduateId} = ${r.graduateId}
           and ${earlier.position} < ${r.position}
           and ${earlier.startedAt} is null)`,
-        homeActor === undefined
-          ? undefined
-          : sql`exists (
-        select 1 from ${e} as graduate_operator
-        where graduate_operator.id = ${homeActor}
-          and not graduate_operator.disabled
-          and graduate_operator.namecode <> ''
-          and graduate_operator."securityRole" in ${placementRoles}
-      )`
+        homeActor === undefined ? undefined : homeGraduateAccess(homeActor)
       )
     )
     .orderBy(r.startsOn, g.id);
   return rows.map(({ name, ...row }) => ({ ...row, graduateName: name || "Graduate" }));
 }
 
-export function listHomeGraduatePlacementReminders(reader: Database, actor: number, now: Date) {
+export function listHomeGraduatePlacementReminders(
+  reader: Database,
+  actor: number,
+  now: Date,
+  kind: "unassigned" | "upcoming" = "unassigned"
+) {
   return currentOperationalScope()?.actorEmployeeId === actor
-    ? listPlacementReminders(reader, now, actor)
+    ? listPlacementReminders(reader, now, actor, kind)
     : Promise.resolve([]);
+}
+
+export async function listHomeGraduateEnrolments(
+  reader: Database,
+  actor: number
+): Promise<GraduateEnrolmentItem[]> {
+  if (currentOperationalScope()?.actorEmployeeId !== actor) return [];
+  const manual = alias(e, "graduate_manual_employee");
+  const linked = alias(e, "graduate_linked_employee");
+  const induction = currentInductionMembership(reader);
+  const cohorts = s.inductionCohorts;
+  const rows = await reader
+    .select({
+      graduateId: g.id,
+      name: sql<string>`trim(concat_ws(' ', coalesce(${p.firstName}, ${manual.firstName}), coalesce(${p.lastName}, ${manual.lastName})))`,
+      applicationId: g.sourceApplicationId,
+      templateId: g.templateId,
+      linkRequired: sql<boolean>`${g.sourceApplicationId} is not null and (
+        ${linked.id} is null or ${linked.disabled} or
+        (${g.workforceEmployeeId} is not null and ${g.workforceEmployeeId} <> ${linked.id}))`,
+      lifecycle: induction.lifecycle,
+      assigned: sql<boolean>`${induction.cohortId} is not null`,
+      assignmentRecorded: graduateCohortAssignmentRecorded(g.id),
+      activeEmployee: sql<boolean>`${manual.disabled} is false`,
+      hasCohorts: sql<boolean>`exists (select 1 from ${cohorts})`,
+    })
+    .from(g)
+    .leftJoin(s.rarApplicants, eq(s.rarApplicants.id, g.sourceApplicationId))
+    .leftJoin(p, eq(p.id, s.rarApplicants.applicantProfileId))
+    .leftJoin(manual, eq(manual.id, g.sourceEmployeeId))
+    .leftJoin(linked, eq(linked.id, p.employeeId))
+    .leftJoinLateral(induction, sql`true`)
+    .where(
+      and(
+        homeGraduateAccess(actor),
+        isNull(g.placedAt),
+        isNull(g.withdrawnAt),
+        or(isNotNull(g.sourceApplicationId), eq(manual.disabled, false))
+      )
+    )
+    .orderBy(g.id);
+
+  return rows.flatMap((row) => {
+    const needs: GraduateEnrolmentItem["needs"] = [];
+    if (row.linkRequired) needs.push("employee-link");
+    if (row.templateId === null) needs.push("programme");
+    if (
+      row.hasCohorts &&
+      inductionCohortAssignment(
+        { withdrawnAt: null, sourceApplicationId: row.applicationId },
+        row.lifecycle === "open" || row.lifecycle === "completed"
+          ? { lifecycle: row.lifecycle, assigned: row.assigned }
+          : null,
+        row.activeEmployee,
+        row.assignmentRecorded
+      ) === "available"
+    )
+      needs.push("induction");
+    return needs.length
+      ? [{ graduateId: row.graduateId, graduateName: row.name || "Graduate", needs }]
+      : [];
+  });
 }

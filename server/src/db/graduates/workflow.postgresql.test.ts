@@ -291,6 +291,13 @@ describe.skipIf(!url)("graduate workflow on owned PostgreSQL", () => {
         .orderBy(s.inductionTasks.id);
     const originalChecklist = await checklist();
     expect(source).toMatchObject({ employeeId: null, inductionCohortAssignment: "available" });
+    const { listHomeGraduateEnrolments } = await import("./read.js");
+    const homeScope = await loadOrganisationScope(db, "grad-admin");
+    const enrolmentNeeds = async () =>
+      (await withOperationalScope(homeScope, () => listHomeGraduateEnrolments(db, actor.id))).find(
+        (row) => row.graduateId === source.id
+      )?.needs;
+    expect(await enrolmentNeeds()).toEqual(["employee-link", "programme", "induction"]);
     await expect(programme.run("grad-admin", command)).resolves.toBe(source.id);
     await expect(programme.run("grad-admin", command)).resolves.toBe(source.id);
     expect(
@@ -341,6 +348,7 @@ describe.skipIf(!url)("graduate workflow on owned PostgreSQL", () => {
         },
       ],
     });
+    expect(await enrolmentNeeds()).toEqual(["employee-link"]);
     const rotation = (await programme.workspace("grad-admin")).graduates[0]!.rotations[0]!;
     const start = () => programme.run("grad-admin", { kind: "start", id, rotationId: rotation.id });
     // The profile has the exact same name as the employee, but no stored link.
@@ -362,6 +370,7 @@ describe.skipIf(!url)("graduate workflow on owned PostgreSQL", () => {
         "grad-admin"
       )
     ).resolves.toMatchObject({ status: "linked" });
+    expect(await enrolmentNeeds()).toBeUndefined();
     await expect(start()).rejects.toMatchObject({ code: "graduate_already_enrolled" });
     const withdraw = {
       kind: "withdraw",
@@ -655,6 +664,17 @@ describe.skipIf(!url)("graduate workflow on owned PostgreSQL", () => {
     expect(
       [freshId, directId, historicId, withdrawnId, inactiveId].map((id) => summary.get(id))
     ).toEqual(["available", "available", "closed", "withdrawn", "inactive-employee"]);
+    const { listHomeGraduateEnrolments } = await import("./read.js");
+    const scope = await loadOrganisationScope(db, "coord");
+    const home = () => withOperationalScope(scope, () => listHomeGraduateEnrolments(db, actor.id));
+    expect(await listHomeGraduateEnrolments(db, actor.id)).toEqual([]);
+    expect(await home()).toEqual(
+      [
+        { graduateId: freshId, graduateName: "Fresh Starter", needs: ["programme", "induction"] },
+        { graduateId: directId, graduateName: "Direct Starter", needs: ["programme", "induction"] },
+        { graduateId: historicId, graduateName: "Historic Starter", needs: ["programme"] },
+      ].sort((left, right) => left.graduateId - right.graduateId)
+    );
     const assign = (id: number, inductionCohortId = one.id) =>
       store.run("coord", { kind: "assign-induction-cohort", id, inductionCohortId });
     await expect(assign(historicId)).rejects.toMatchObject({ code: "graduate_induction_closed" });
@@ -677,6 +697,11 @@ describe.skipIf(!url)("graduate workflow on owned PostgreSQL", () => {
     expect(created).toMatchObject({ revision: 1, activePhase: "pre-induction", lifecycle: "open" });
     await expect(assign(freshId, created.cohortId!)).resolves.toBe(freshId);
     await assign(directId);
+    expect((await home()).map((row) => row.needs)).toEqual([
+      ["programme"],
+      ["programme"],
+      ["programme"],
+    ]);
     await expect(assign(directId, two.id)).rejects.toMatchObject({
       code: "graduate_induction_cohort_assigned",
     });
@@ -702,6 +727,9 @@ describe.skipIf(!url)("graduate workflow on owned PostgreSQL", () => {
     await expect(assign(freshId, created.cohortId!)).rejects.toMatchObject({
       code: "graduate_induction_cohort_previously_assigned",
     });
+    expect((await home()).find((row) => row.graduateId === freshId)?.needs).toEqual(["programme"]);
+    await db.update(s.employees).set({ securityRole: "user" }).where(eq(s.employees.id, actor.id));
+    expect(await home()).toEqual([]);
     expect(await db.select().from(s.inductions)).toHaveLength(3);
   });
 
@@ -1041,6 +1069,10 @@ describe.skipIf(!url)("deferred placement on owned PostgreSQL", () => {
       const scope = await loadOrganisationScope(db, "coord");
       const home = (now: Date) =>
         withOperationalScope(scope, () => listHomeGraduatePlacementReminders(db, coord!.id, now));
+      const upcoming = (now: Date) =>
+        withOperationalScope(scope, () =>
+          listHomeGraduatePlacementReminders(db, coord!.id, now, "upcoming")
+        );
       expect(await home(new Date(+threshold - 1))).toEqual([]);
       expect(await home(threshold)).toEqual([
         {
@@ -1051,6 +1083,7 @@ describe.skipIf(!url)("deferred placement on owned PostgreSQL", () => {
           startsOn: later.startsOn,
         },
       ]);
+      expect(await upcoming(threshold)).toEqual([]);
       await db.transaction(async (tx) => {
         expect(
           (await readGraduateWorkspace(tx, false, threshold)).graduates[0]!.placementDueRotationId
@@ -1094,6 +1127,9 @@ describe.skipIf(!url)("deferred placement on owned PostgreSQL", () => {
         rotation: { ...later, outsideDepartment: true, leadId: outside!.id },
       });
       expect(await home(overdue)).toEqual([]); // The assigned, still-unstarted second rotation hides the third.
+      expect(await upcoming(new Date(+threshold - 1))).toEqual([]);
+      expect((await upcoming(threshold)).map((row) => row.rotationId)).toEqual([second!.id]);
+      expect(await upcoming(overdue)).toEqual([]);
       await db
         .update(s.employees)
         .set({ lineManagerId: grad!.id })
@@ -1106,6 +1142,7 @@ describe.skipIf(!url)("deferred placement on owned PostgreSQL", () => {
         .set({ lineManagerId: null })
         .where(eq(s.employees.id, outside!.id));
       await store.run("coord", { kind: "start", id, rotationId: second!.id });
+      expect(await upcoming(threshold)).toEqual([]);
       expect(
         (await db.select().from(s.employees).where(eq(s.employees.id, grad!.id)))[0]
       ).toMatchObject({

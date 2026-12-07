@@ -90,10 +90,26 @@ export type GraduateCommand =
   | { kind: "withdraw"; id: number; reason: string }
   | { kind: "place"; id: number; placement: GraduatePlacement };
 
+export const graduateEnrolmentAction = {
+  id: "graduate-enrolment",
+  label: "Graduates to enrol",
+  icon: "mdi-account-plus-outline",
+} as const;
+export type GraduateEnrolmentItem = {
+  graduateId: number;
+  graduateName: string;
+  needs: ("employee-link" | "programme" | "induction")[];
+};
+
 export const graduatePlacementAction = {
   id: "graduate-rotation-placement",
   label: "Graduate rotations to assign",
   icon: "mdi-calendar-account-outline",
+} as const;
+export const graduateUpcomingRotationsAction = {
+  id: "graduate-upcoming-rotations",
+  label: "Upcoming graduate rotations",
+  icon: "mdi-calendar-clock-outline",
 } as const;
 export type GraduatePlacementReminder = {
   graduateId: number;

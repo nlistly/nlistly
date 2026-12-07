@@ -84,7 +84,7 @@ describe("menu configuration editor", () => {
       icon: "mdi-star-outline",
       expanded: true,
     });
-    expect(saved.nodes[0].id).toBe("recruitment");
+    expect(saved.nodes[0].id).toBe("induction");
     expect(saved.version).toBe(1);
     expect(wrapper.text()).toContain("Menu saved");
     wrapper

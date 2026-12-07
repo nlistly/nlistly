@@ -1,6 +1,5 @@
 import type { Permission } from "../index.js";
 
-/** Destinations are code-owned: configuration cannot introduce URLs or change permissions. */
 export const MENU_PAGES: ReadonlyArray<{
   id: string;
   title: string;
@@ -26,7 +25,7 @@ export const MENU_PAGES: ReadonlyArray<{
   { id: "interviews", title: "Interviews", to: "/interviews", icon: "mdi-calendar-clock-outline" },
   {
     id: "induction",
-    title: "Induction management",
+    title: "Induction",
     to: "/induction",
     icon: "mdi-clipboard-check-outline",
     permission: "manage:induction",
@@ -144,6 +143,13 @@ export const MENU_PAGES: ReadonlyArray<{
     permission: "manage:settings",
   },
   {
+    id: "graduate-settings",
+    title: "Grad Programme Settings",
+    to: "/admin/graduates",
+    icon: "mdi-school-outline",
+    permission: "manage:settings",
+  },
+  {
     id: "roles",
     title: "Roles & permissions",
     to: "/admin/roles",
@@ -165,14 +171,18 @@ export const MENU_PAGES: ReadonlyArray<{
     permission: "manage:settings",
   },
 ];
+
 export const MENU_GROUP_ICONS: ReadonlyArray<{ title: string; value: string }> = [
   { title: "Folder", value: "mdi-folder-outline" },
   { title: "Open folder", value: "mdi-folder-open-outline" },
-  ...MENU_PAGES.map((page) => ({ title: page.title, value: page.icon })),
   { title: "Star", value: "mdi-star-outline" },
   { title: "Tools", value: "mdi-tools" },
   { title: "Clipboard", value: "mdi-clipboard-outline" },
-];
+  ...MENU_PAGES.map((page) => ({ title: page.title, value: page.icon })),
+].filter(
+  ({ value }, index, options) => options.findIndex((option) => option.value === value) === index
+);
+
 export type MenuNode = {
   id: string;
   kind: "page" | "group";
@@ -182,7 +192,9 @@ export type MenuNode = {
   icon?: string;
   expanded?: boolean;
 };
+
 export type MenuSettings = { version: number; nodes: MenuNode[] };
+
 export type VisibleMenuNode = {
   id: string;
   title: string;
@@ -191,53 +203,92 @@ export type VisibleMenuNode = {
   expanded?: boolean;
   children: VisibleMenuNode[];
 };
-const SETTINGS_PAGE_IDS = new Set([
-  "questions",
-  "admin",
-  "capability-settings",
-  "induction-settings",
-  "roles",
-  "menu",
-  "feedback",
-]);
+
 export function defaultMenuSettings(): MenuSettings {
+  const recruitment = "group-8c5e91c6-63f3-4fbe-b3e4-e82e757dbbde";
+  const people = "group-f69bffa9-1b0f-49d6-9061-7a51dfc7684a";
+  const transfer = "group-3f56b8ee-44a3-4e69-af58-a1bf6c2f62e0";
+  const page = (id: string, parentId: string | null = null): MenuNode => ({
+    id,
+    kind: "page",
+    enabled: true,
+    parentId,
+  });
   return {
     version: 1,
     nodes: [
-      ...MENU_PAGES.filter((page) => !SETTINGS_PAGE_IDS.has(page.id)).flatMap<MenuNode>((page) => {
-        if (page.id === "capability")
-          return [
-            {
-              id: "group-capability",
-              kind: "group",
-              title: "Capability",
-              icon: "mdi-school-outline",
-              parentId: null,
-              enabled: true,
-            },
-            { id: page.id, kind: "page", parentId: "group-capability", enabled: true },
-          ];
-        return [
-          {
-            id: page.id,
-            kind: "page",
-            parentId: ["capability-team", "capability-discipline"].includes(page.id)
-              ? "group-capability"
-              : null,
-            enabled: true,
-          },
-        ];
-      }),
-      { id: "group-settings", kind: "group", title: "Settings", parentId: null, enabled: true },
-      ...MENU_PAGES.filter((page) => SETTINGS_PAGE_IDS.has(page.id)).map((page) => ({
-        id: page.id,
-        kind: "page" as const,
-        parentId: "group-settings",
+      page("home"),
+      page("recruitment", recruitment),
+      page("applicants", recruitment),
+      page("interviews", recruitment),
+      page("induction"),
+      page("graduates"),
+      page("employees", people),
+      page("teams", people),
+      page("org", people),
+      {
+        id: people,
+        kind: "group",
+        title: "People",
+        icon: "mdi-account-group-outline",
         enabled: true,
-      })),
+        expanded: false,
+        parentId: null,
+      },
+      page("capability", "group-capability"),
+      page("capability-team", "group-capability"),
+      page("capability-discipline", "group-capability"),
+      page("reports", recruitment),
+      page("workday-import", transfer),
+      page("historical-import", transfer),
+      page("employee-import", transfer),
+      page("export", transfer),
+      {
+        id: recruitment,
+        kind: "group",
+        title: "Recruitment",
+        icon: "mdi-briefcase-variant-outline",
+        enabled: true,
+        expanded: false,
+        parentId: null,
+      },
+      page("admin", "group-settings"),
+      page("questions", "group-settings"),
+      page("capability-settings", "group-settings"),
+      page("induction-settings", "group-settings"),
+      page("graduate-settings", "group-settings"),
+      page("roles", "group-settings"),
+      page("menu", "group-settings"),
+      page("feedback", "group-settings"),
+      {
+        id: "group-capability",
+        kind: "group",
+        title: "Capability",
+        icon: "mdi-star-outline",
+        enabled: true,
+        parentId: null,
+      },
+      {
+        id: "group-settings",
+        kind: "group",
+        title: "Settings",
+        icon: "mdi-cog-outline",
+        enabled: true,
+        parentId: null,
+      },
+      {
+        id: transfer,
+        kind: "group",
+        title: "Import/Export",
+        icon: "mdi-database-export-outline",
+        enabled: true,
+        expanded: false,
+        parentId: null,
+      },
     ],
   };
 }
+
 export function menuSettingsError(input: unknown): string | null {
   const invalid =
     "Provide a complete menu with unique pages, valid named groups and no circular nesting (maximum five levels).";
@@ -301,6 +352,7 @@ export function menuSettingsError(input: unknown): string | null {
   }
   return null;
 }
+
 export function visibleMenu(
   settings: MenuSettings,
   allowed: (page: (typeof MENU_PAGES)[number]) => boolean

@@ -23,6 +23,7 @@ it.skipIf(!url).each([false, true])(
       const additions = [
         { id: "induction", kind: "page", parentId: null, enabled: true },
         { id: "induction-settings", kind: "page", parentId: "group-settings", enabled: true },
+        { id: "graduate-settings", kind: "page", parentId: "group-settings", enabled: true },
       ];
       const savedNodes = legacy
         ? menu.nodes.filter((node) => !additions.some(({ id }) => node.id === id))

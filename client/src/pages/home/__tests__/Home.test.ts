@@ -2,7 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createRouter, createMemoryHistory, type Router } from "vue-router";
 import type { HomeActionItemsResponse, HomeActionsResponse } from "@nlistly/shared";
-import { capabilityHomeActions, adminHomeActions } from "@nlistly/shared";
+import {
+  capabilityHomeActions,
+  adminHomeActions,
+  graduateEnrolmentAction,
+  graduatePlacementAction,
+  graduateUpcomingRotationsAction,
+} from "@nlistly/shared";
 import {
   adoptSession,
   clearSession,
@@ -196,6 +202,45 @@ describe("Home.vue home-action navigation", () => {
     await flushPromises();
     return { wrapper, router };
   }
+
+  it("groups graduate work together and loads only the selected Home queue", async () => {
+    const { wrapper, router } = await mountHome({
+      session: sessionUser("graduate"),
+      list: () => ({
+        role: "graduate",
+        actions: [
+          graduatePlacementAction,
+          graduateUpcomingRotationsAction,
+          graduateEnrolmentAction,
+        ].map((action, index) => ({ ...action, minRole: "graduate" as const, count: index + 1 })),
+      }),
+    });
+    const buttons = wrapper.get('section[aria-label="Graduates"]').findAll("button");
+    expect(buttons.map((button) => button.get(".v-list-item-title").text())).toEqual([
+      "Graduate rotations to assign",
+      "Upcoming graduate rotations",
+      "Graduates to enrol",
+    ]);
+    expect(buttons.map((button) => button.get('[aria-hidden="true"]').text())).toEqual([
+      "1",
+      "2",
+      "3",
+    ]);
+    expect(wrapper.find('section[aria-label="Recruitment"]').exists()).toBe(false);
+    const itemRequests = () =>
+      fetchMock.mock.calls.map(([url]) => url).filter((url) => String(url).endsWith("/items"));
+    expect(itemRequests()).toEqual(["/api/home-actions/graduate-rotation-placement/items"]);
+    await buttons[2]!.trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.hash).toBe("#graduate-enrolment");
+    expect(wrapper.get(".action-items-table-stub").attributes("data-action")).toBe(
+      "graduate-enrolment"
+    );
+    expect(itemRequests()).toEqual([
+      "/api/home-actions/graduate-rotation-placement/items",
+      "/api/home-actions/graduate-enrolment/items",
+    ]);
+  });
 
   it("shows one administrator submission action with separate count-only queues and review links", async () => {
     const { wrapper } = await mountHome({

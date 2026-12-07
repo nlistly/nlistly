@@ -14,7 +14,7 @@
           class="app-bar-brand-icon" />
         <span>
           <span class="app-bar-brand-name">nlistly</span>
-          <span class="app-bar-brand-sub">Workforce Recruitment</span>
+          <span class="app-bar-brand-sub">Workforce Management</span>
         </span>
       </router-link>
       <v-spacer />

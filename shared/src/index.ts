@@ -1,4 +1,4 @@
-import type { GraduatePlacementReminder } from "./graduates/graduates.js";
+import type { GraduateEnrolmentItem, GraduatePlacementReminder } from "./graduates/graduates.js";
 export * from "./recruitment/scheduling.js";
 export * from "./capability/capability.js";
 export * from "./capability/capabilityLabels.js";
@@ -90,7 +90,11 @@ export type HomeActionInductionItem = {
   taskTitles: string[];
 };
 export type HomeActionItemsResponse =
-  | { kind: "graduate-rotation-placement"; items: GraduatePlacementReminder[] }
+  | { kind: "graduate-enrolment"; items: GraduateEnrolmentItem[] }
+  | {
+      kind: "graduate-rotation-placement" | "graduate-upcoming-rotations";
+      items: GraduatePlacementReminder[];
+    }
   | { kind: "induction"; items: HomeActionInductionItem[] }
   | { kind: "applicant"; items: HomeActionApplicantItem[] }
   | { kind: "interview"; items: HomeActionInterviewItem[] }

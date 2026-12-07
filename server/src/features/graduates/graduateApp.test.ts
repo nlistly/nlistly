@@ -3,7 +3,11 @@ import { createServer } from "node:http";
 import { Duplex } from "node:stream";
 import session from "express-session";
 import { expect, it, vi } from "vitest";
-import { graduatePlacementAction } from "@nlistly/shared";
+import {
+  graduateEnrolmentAction,
+  graduatePlacementAction,
+  graduateUpcomingRotationsAction,
+} from "@nlistly/shared";
 import { createEmployeeStore } from "../../db/people/employees.js";
 import type { HomeActionStore } from "../../db/recruitment/homeActions.js";
 import type { GraduateStore } from "../../db/graduates/store.js";
@@ -103,10 +107,13 @@ it("protects managed graduate commands and rejects the retired review API", asyn
     title: "Systems",
     startsOn: "2027-01-25",
   };
-  const items = vi.fn<HomeActionStore["items"]>(async () => ({
-    kind: "graduate-rotation-placement",
-    items: [reminder],
-  }));
+  const enrolment = { graduateId: 12, graduateName: "Ari Graduate", needs: ["programme" as const] };
+  const items = vi.fn<HomeActionStore["items"]>(async (id) => {
+    if (id === graduateEnrolmentAction.id) return { kind: id, items: [enrolment] };
+    if (id === graduatePlacementAction.id || id === graduateUpcomingRotationsAction.id)
+      return { kind: id, items: [reminder] };
+    throw new Error(`Unexpected queue ${id}`);
+  });
   const app = createApp({
     authenticate,
     employeeStore: {
@@ -243,18 +250,28 @@ it("protects managed graduate commands and rejects the retired review API", asyn
       .status
   ).toBe(403);
   expect((await send(app, "/api/induction", { sid: "coord" })).status).toBe(403);
-  const queue = `/api/home-actions/${graduatePlacementAction.id}/items`;
-  for (const sid of ["staff", "manager", "disabled"])
-    expect((await send(app, queue, { sid })).status).toBe(403);
-  expect(items).not.toHaveBeenCalled();
-  for (const [sid, context] of [
-    ["coord", "visible"],
-    ["admin", "mine"],
-  ] as const) {
-    const response = await send(app, `${queue}?context=${context}`, { sid });
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({ kind: "graduate-rotation-placement", items: [reminder] });
-    expect(items).toHaveBeenLastCalledWith(graduatePlacementAction.id, 77, undefined, context);
+  for (const action of [
+    graduateEnrolmentAction,
+    graduatePlacementAction,
+    graduateUpcomingRotationsAction,
+  ]) {
+    items.mockClear();
+    const queue = `/api/home-actions/${action.id}/items`;
+    for (const sid of ["staff", "manager", "disabled"])
+      expect((await send(app, queue, { sid })).status).toBe(403);
+    expect(items).not.toHaveBeenCalled();
+    for (const [sid, context] of [
+      ["coord", "visible"],
+      ["admin", "mine"],
+    ] as const) {
+      const response = await send(app, `${queue}?context=${context}`, { sid });
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        kind: action.id,
+        items: [action.id === graduateEnrolmentAction.id ? enrolment : reminder],
+      });
+      expect(items).toHaveBeenLastCalledWith(action.id, 77, undefined, context);
+    }
   }
   expect(authenticate).not.toHaveBeenCalled();
 });
