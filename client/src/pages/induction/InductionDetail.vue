@@ -58,7 +58,9 @@
             {{
               detail.source.kind === "manual"
                 ? "Manual enrolment"
-                : `Recruitment application #${detail.source.applicationId}`
+                : detail.source.rarLink?.trim()
+                  ? detail.source.rarLink
+                  : "Recruitment"
             }}
           </v-col>
         </v-row>

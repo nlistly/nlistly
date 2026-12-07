@@ -22,7 +22,7 @@ async function olderAssets(entries = 1) {
   return { directory, assetsDirectory };
 }
 describe.skipIf(!explicit)("offer upgrades through the classified installation path", () => {
-  it.each([1, 2])(
+  it.each([1, 2, 3, 4, 5])(
     "runs the actual migration CLI from journal prefix %s and is a durable no-op on repeat",
     async (entries) => {
       const fixture = await createPostgresqlFixture(explicit!);
@@ -39,6 +39,49 @@ describe.skipIf(!explicit)("offer upgrades through the classified installation p
           firstName: "Fixture",
           lastName: "Administrator",
         });
+        // Prefix 4 has historical rows but no active template. Prefix 5 has two
+        // active definitions and a newer inactive one. Both have real intake sources.
+        if (entries >= 4) {
+          await fixture.pool.query(`
+            INSERT INTO org_units (id, name, "parentId") VALUES (91, 'Graduate department', 1);
+            UPDATE employees SET "orgUnitId" = 91;
+            INSERT INTO teams (id, name, "orgUnitId") VALUES (91, 'Upgrade team', 1);
+            INSERT INTO graduate_templates (id, name, enabled, steps)
+            VALUES
+              (91, 'Upgrade template', ${entries === 5}, '[{"title":"Rotation","months":6}]'),
+              (92, 'Newest active', ${entries === 5}, '[{"title":"Latest","months":8}]'),
+              (93, 'Newer inactive', false, '[{"title":"Inactive","months":9}]');
+            INSERT INTO graduates (id, "sourceEmployeeId", "createdByEmployeeId", "templateId", "templateName")
+            SELECT 91, id, id, 91, 'Upgrade template' FROM employees;
+
+            INSERT INTO pay_bands (id, name) VALUES (91, 'Upgrade band');
+            INSERT INTO disciplines (id, name) VALUES (91, 'Upgrade discipline');
+            INSERT INTO competencies (id, name, "disciplineId") VALUES (91, 'Upgrade competency', 91);
+            INSERT INTO roles (id, name, title, "payBandId", "competencyId")
+            VALUES (91, 'Upgrade role', 'Upgrade role', 91, 91);
+            INSERT INTO locations (id, name) VALUES (91, 'Upgrade site');
+            INSERT INTO rar_statuses (id, name, "sortOrder") VALUES (91, 'Upgrade status', 1);
+            INSERT INTO rars (id, link, quantity, "orgUnitId", "roleId", "locationId", "statusId", "createdByEmployeeId")
+            SELECT 91, 'Recruitment text as stored', 1, 1, 91, 91, 91, id FROM employees;
+            INSERT INTO applicants (id, "firstName", "lastName", "employeeId")
+            SELECT 91, 'Linked', 'Applicant', id FROM employees;
+            INSERT INTO rar_applicants (id, "rarId", "applicantId", "workflowStateId")
+            SELECT 91, 91, 91, id FROM workflow_states WHERE name = 'Hired';
+            INSERT INTO graduates (id, "sourceApplicationId", "createdByEmployeeId")
+            SELECT 92, 91, id FROM employees;
+            INSERT INTO graduate_rotations
+              (id, "graduateId", position, title, months, "startsOn", "endsOn", "teamId", "orgUnitId", "leadId")
+            SELECT 91, 91, 1, 'Rotation', 6, '2027-01-01', '2027-07-01', 91, 1, id FROM employees;
+          `);
+        }
+        const beforeRotation =
+          entries >= 4
+            ? (
+                await fixture.pool.query(
+                  "SELECT to_jsonb(r) - 'outsideDepartment' AS row FROM graduate_rotations r"
+                )
+              ).rows
+            : [];
         const marker = (await fixture.pool.query("SELECT * FROM installation_control")).rows;
         const employees = (await fixture.pool.query("SELECT * FROM employees ORDER BY id")).rows;
         const ledger = (await fixture.pool.query("SELECT * FROM __drizzle_migrations ORDER BY id"))
@@ -69,8 +112,88 @@ describe.skipIf(!explicit)("offer upgrades through the classified installation p
         const installed = (
           await fixture.pool.query("SELECT * FROM __drizzle_migrations ORDER BY id")
         ).rows;
-        expect(installed).toHaveLength(3);
+        expect(installed).toHaveLength(6);
         expect(installed.slice(0, ledger.length)).toEqual(ledger);
+        expect((await fixture.pool.query("SELECT count(*)::int AS n FROM graduates")).rows).toEqual(
+          [{ n: entries >= 4 ? 2 : 0 }]
+        );
+        const templates = (
+          await fixture.pool.query(
+            'SELECT id::int, name, enabled, "orgUnitId"::int, steps FROM graduate_templates ORDER BY id'
+          )
+        ).rows;
+        expect(templates.filter((row) => row.enabled)).toEqual(
+          entries === 5
+            ? [
+                {
+                  id: expect.any(Number),
+                  name: "Newest active",
+                  enabled: true,
+                  orgUnitId: 1,
+                  steps: [{ title: "Latest", months: 8 }],
+                },
+                {
+                  id: expect.any(Number),
+                  name: "Newest active",
+                  enabled: true,
+                  orgUnitId: 91,
+                  steps: [{ title: "Latest", months: 8 }],
+                },
+              ]
+            : []
+        );
+        expect(templates.filter((row) => !row.enabled)).toEqual(
+          entries >= 4
+            ? [
+                {
+                  id: 91,
+                  name: "Upgrade template",
+                  enabled: false,
+                  orgUnitId: null,
+                  steps: [{ title: "Rotation", months: 6 }],
+                },
+                {
+                  id: 92,
+                  name: "Newest active",
+                  enabled: false,
+                  orgUnitId: null,
+                  steps: [{ title: "Latest", months: 8 }],
+                },
+                {
+                  id: 93,
+                  name: "Newer inactive",
+                  enabled: false,
+                  orgUnitId: null,
+                  steps: [{ title: "Inactive", months: 9 }],
+                },
+              ]
+            : []
+        );
+        expect(
+          (
+            await fixture.pool.query(
+              'SELECT "programmeOrgUnitId"::int, "templateId"::int, "templateName" FROM graduates ORDER BY id'
+            )
+          ).rows
+        ).toEqual(
+          entries >= 4
+            ? [
+                { programmeOrgUnitId: 91, templateId: 91, templateName: "Upgrade template" },
+                { programmeOrgUnitId: 1, templateId: null, templateName: null },
+              ]
+            : []
+        );
+        const rotation = (
+          await fixture.pool.query(
+            `SELECT to_jsonb(r) - 'outsideDepartment' AS row, "outsideDepartment" FROM graduate_rotations r`
+          )
+        ).rows;
+        expect(rotation).toEqual(
+          beforeRotation.map((row) => ({ ...row, outsideDepartment: false }))
+        );
+        expect(
+          (await fixture.pool.query("SELECT count(*)::int AS n FROM graduate_rars")).rows
+        ).toEqual([{ n: 0 }]);
         expect(run().status).toBe(0);
         expect(
           (await fixture.pool.query("SELECT * FROM __drizzle_migrations ORDER BY id")).rows
@@ -103,7 +226,7 @@ describe.skipIf(!explicit)("offer upgrades through the classified installation p
       ).toEqual([{ n: 1 }]);
       expect(
         (await fixture.pool.query("SELECT count(*)::integer AS n FROM __drizzle_migrations")).rows
-      ).toEqual([{ n: 3 }]);
+      ).toEqual([{ n: 6 }]);
     } finally {
       await rm(old.directory, { recursive: true, force: true });
       await fixture.close();

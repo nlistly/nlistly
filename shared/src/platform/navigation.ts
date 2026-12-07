@@ -32,6 +32,13 @@ export const MENU_PAGES: ReadonlyArray<{
     permission: "manage:induction",
   },
   {
+    id: "graduates",
+    title: "Graduates",
+    to: "/graduates",
+    icon: "mdi-school-outline",
+    permission: "manage:graduates",
+  },
+  {
     id: "employees",
     title: "Employees",
     to: "/employees",

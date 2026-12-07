@@ -519,8 +519,8 @@ describe.skipIf(!url)("personal vs visible Home Actions on owned PostgreSQL", ()
         (task) => task.recipientId === recipientId
       );
       const own = await items(recipientId, actionId, "mine");
-      expect(own.kind).not.toBe("schedule");
-      if (own.kind === "schedule") throw new Error("Unexpected notification row unit");
+      if (own.kind !== "applicant" && own.kind !== "interview")
+        throw new Error("Expected recruitment notification rows");
       expect(tasks.map((task) => Number(task.key.split(":")[0])).sort((a, b) => a - b)).toEqual(
         own.items.map((row) => row.id).sort((a, b) => a - b)
       );

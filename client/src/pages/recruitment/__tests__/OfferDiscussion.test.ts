@@ -39,6 +39,12 @@ const stubs = {
     props: ["modelValue"],
     template: '<div v-if="modelValue" role="dialog"><slot /></div>',
   },
+  VTextField: {
+    props: ["modelValue", "disabled", "label"],
+    emits: ["update:modelValue"],
+    template: `<label>{{ label }}<input :value="modelValue" :disabled="disabled"
+      @input="$emit('update:modelValue', $event.target.value)" /></label>`,
+  },
   VTextarea: defineComponent({
     props: ["modelValue", "disabled"],
     emits: ["update:modelValue"],
@@ -104,6 +110,64 @@ describe("offer management", () => {
       requiresPermission: "manage:applicants",
     });
   });
+  it("requires a real employment date and keeps an unchanged retry after transport failure", async () => {
+    const posts: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts.push(JSON.parse(String(init.body)));
+          throw new Error("Connection lost");
+        }
+        return new Response(JSON.stringify(details));
+      })
+    );
+    const { wrapper, router } = await render();
+    const click = (label: string) =>
+      wrapper
+        .findAll("button")
+        .find((button) => button.text() === label)!
+        .trigger("click");
+    await click("Candidate accepted");
+    const field = () => wrapper.get('[role="dialog"] input');
+    expect(wrapper.get('[role="dialog"] label').text()).toBe("Employment start date");
+    await click("Confirm");
+    await field().setValue("2025-02-29");
+    await click("Confirm");
+    expect(posts).toEqual([]);
+    await field().setValue("2024-02-29");
+    await click("Confirm");
+    await flushPromises();
+    expect(wrapper.get('[role="dialog"]').text()).toContain("Connection lost");
+    expect(field().element).toHaveProperty("value", "2024-02-29");
+    await click("Confirm");
+    await flushPromises();
+    expect(posts).toHaveLength(2);
+    expect(posts[0]).toMatchObject({ kind: "accepted", plannedEmploymentStartDate: "2024-02-29" });
+    expect(posts[1]).toEqual(posts[0]);
+    await field().setValue("2024-03-01");
+    await click("Confirm");
+    await flushPromises();
+    expect(posts[2]).toMatchObject({ plannedEmploymentStartDate: "2024-03-01" });
+    expect(posts[2]!.requestId).not.toBe(posts[0]!.requestId);
+    await wrapper.get("textarea").setValue("Amended details");
+    await click("Confirm");
+    await flushPromises();
+    expect(posts[3]).toMatchObject({ body: "Amended details" });
+    expect(posts[3]!.requestId).not.toBe(posts[2]!.requestId);
+    await click("Cancel");
+    await click("Candidate declined");
+    expect(wrapper.get('[role="dialog"]').find("input").exists()).toBe(false);
+    await click("Cancel");
+    await click("Candidate accepted");
+    expect(field().element).toHaveProperty("value", "");
+    await field().setValue("2024-03-02");
+    await router.push("/offers/43");
+    await flushPromises();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    await click("Candidate accepted");
+    expect(field().element).toHaveProperty("value", "");
+  });
   it.each([
     ["Candidate accepted", "accepted", "Hired"],
     ["Candidate declined", "declined", "Rejected - Offer"],
@@ -116,6 +180,8 @@ describe("offer management", () => {
     await button!.trigger("click");
     await flushPromises();
     expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+    if (kind === "accepted") await wrapper.get('[role="dialog"] input').setValue("2024-02-29");
+    else expect(wrapper.get('[role="dialog"]').find("input").exists()).toBe(false);
     await wrapper
       .get('[role="dialog"]')
       .findAll("button")
@@ -126,6 +192,11 @@ describe("offer management", () => {
       "/api/applicants/42/offer/events",
       expect.objectContaining({ method: "POST", body: expect.stringContaining(`"kind":"${kind}"`) })
     );
+    const sent = JSON.parse(
+      String(fetcher.mock.calls.find(([, init]) => init?.method === "POST")?.[1]?.body)
+    );
+    if (kind === "accepted") expect(sent.plannedEmploymentStartDate).toBe("2024-02-29");
+    else expect(sent).not.toHaveProperty("plannedEmploymentStartDate");
     expect(wrapper.findComponent(OfferDiscussion).emitted("loaded")?.at(-1)?.[0]).toMatchObject({
       workflowStateName: stage,
     });
@@ -239,6 +310,7 @@ describe("offer management", () => {
       .findAll("button")
       .find((button) => button.text() === "Candidate accepted")!
       .trigger("click");
+    await wrapper.get('[role="dialog"] input').setValue("2024-02-29");
     await wrapper
       .get('[role="dialog"]')
       .findAll("button")

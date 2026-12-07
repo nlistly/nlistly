@@ -680,14 +680,20 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
     const first = await application(),
       second = await application();
     const http = await agent("ind-recruiter");
-    const accept = (id: number, requestId = randomUUID()) =>
-      http
-        .post(`/api/applicants/${id}/offer/events`)
-        .send({ kind: "accepted", body: "", requestId });
+    const startDate = "2024-02-29";
+    const accept = (id: number, requestId = randomUUID(), date: string | null = startDate) =>
+      http.post(`/api/applicants/${id}/offer/events`).send({
+        kind: "accepted",
+        body: "",
+        requestId,
+        ...(date === null ? {} : { plannedEmploymentStartDate: date }),
+      });
     const rows = (id: number) =>
       db.select().from(s.inductions).where(eq(s.inductions.sourceApplicationId, id));
     await http.get("/api/induction").expect(403);
     const req = randomUUID();
+    await accept(first.id, req, null).expect(400);
+    await accept(first.id, req, "2025-02-29").expect(400);
     await accept(first.id, req).expect(201);
     await accept(first.id, req).expect(201);
     expect(await rows(first.id)).toMatchObject([
@@ -695,10 +701,13 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
         sourceApplicationId: first.id,
         roleId: role.id,
         sourceEmployeeId: null,
+        plannedEmploymentStartDate: startDate,
+        cohortId: null,
       },
     ]);
     vi.mocked(recordInductionCreation).mockRejectedValueOnce(new Error("synthetic intent failure"));
-    await accept(second.id).expect(500);
+    const secondRequest = randomUUID();
+    await accept(second.id, secondRequest).expect(500);
     expect(await rows(second.id)).toEqual([]);
     expect(
       (await db.select().from(s.rarApplicants).where(eq(s.rarApplicants.id, second.id)))[0]
@@ -707,7 +716,7 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
     expect(
       await db.select().from(s.offerEvents).where(eq(s.offerEvents.rarApplicantId, second.id))
     ).toEqual([]);
-    await accept(second.id).expect(201);
+    await accept(second.id, secondRequest).expect(201);
     expect(await rows(second.id)).toHaveLength(1);
     const admin = await agent();
     const runId = (await rows(first.id))[0].id;
@@ -715,7 +724,37 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
     expect(linked.body).toMatchObject({
       starterName: "Explicit Profile",
       discipline: { id: discipline.id },
+      dates: { plannedEmploymentStartDate: startDate, plannedInductionStartDate: null },
     });
+    const revisedDate = "2024-03-01";
+    await admin
+      .patch(`/api/induction/${runId}/dates`)
+      .send({ expectedRevision: linked.body.revision, plannedEmploymentStartDate: revisedDate })
+      .expect(200);
+    await accept(first.id, req).expect(201);
+    const conflict = await accept(first.id, req, revisedDate).expect(409);
+    expect(conflict.body).toMatchObject({ code: "offer_retry_conflict" });
+    expect(await rows(first.id)).toMatchObject([
+      { id: runId, plannedEmploymentStartDate: revisedDate },
+    ]);
+    const events = await db
+      .select()
+      .from(s.offerEvents)
+      .where(eq(s.offerEvents.rarApplicantId, first.id));
+    expect(events).toHaveLength(1);
+    const audits = await db
+      .select()
+      .from(s.auditEvents)
+      .where(eq(s.auditEvents.entityType, "rar_applicant"));
+    expect(audits.filter((event) => event.entityId === first.id)).toMatchObject([
+      {
+        details: {
+          kind: "accepted",
+          offerEventId: events[0].id,
+          plannedEmploymentStartDate: startDate,
+        },
+      },
+    ]);
     const [updatedDiscipline] = await db
       .insert(s.disciplines)
       .values({ name: "New discipline" })
@@ -757,7 +796,11 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
       .set({ hiringManagerEmployeeId: actorId })
       .where(eq(s.rars.id, first.rarId));
     await managerHttp.get(detailPath).expect(404);
-    expect(linked.body.source.recruitmentHref).toBeTruthy();
+    expect(linked.body.source).toMatchObject({
+      applicationId: first.id,
+      rarLink: "Intake",
+      recruitmentHref: `/hiring-decisions/${first.rarId}?applicantId=${first.id}`,
+    });
     expect(linked.body.source).not.toHaveProperty("applicantProfileId");
     await admin.post("/api/induction/manual").send({ employeeId, cohortId }).expect(409);
   });

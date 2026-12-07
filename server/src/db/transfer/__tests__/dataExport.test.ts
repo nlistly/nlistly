@@ -40,6 +40,12 @@ describe("complete identity-separated data export", () => {
         }
       );
     }
+    expect(
+      datasets.find((dataset) => dataset.filename === "graduate_templates.csv")?.columns
+    ).toContain("orgUnitId");
+    expect(datasets.find((dataset) => dataset.filename === "graduates.csv")?.columns).toContain(
+      "programmeOrgUnitId"
+    );
     expect(datasets.find((dataset) => dataset.filename === "employees.csv")!.columns).toEqual(
       expect.arrayContaining(["competencyId", "lineManagerId", "roleAssignmentRevision"])
     );

@@ -4,11 +4,13 @@ export const canSelectForOffer = (role: SecurityRole | null) =>
 export const canRecordOfferOutcome = (role: SecurityRole | null) =>
   role === "recruiter" || role === "admin";
 export type OfferEventKind = "message" | "negotiating" | "accepted" | "declined";
-export interface OfferEventInput {
-  kind: OfferEventKind;
+export type OfferEventInput = {
   body: string;
   requestId: string;
-}
+} & (
+  | { kind: "accepted"; plannedEmploymentStartDate: string }
+  | { kind: Exclude<OfferEventKind, "accepted">; plannedEmploymentStartDate?: never }
+);
 export interface OfferEvent {
   id: number;
   employeeId: number;

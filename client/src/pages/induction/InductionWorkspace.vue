@@ -119,7 +119,7 @@
                 :items-length="cohorts.total"
                 :loading="loading"
                 :items-per-page-options="[20]"
-                no-data-text="No cohorts found"></v-data-table-server>
+                no-data-text="No cohorts found" />
             </v-card>
           </v-col>
           <v-col cols="12" md="7">

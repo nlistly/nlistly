@@ -1,6 +1,5 @@
 import express from "express";
-import type { OfferEventInput } from "@nlistly/shared";
-import { OFFER_MESSAGE_MAX_LENGTH } from "@nlistly/shared";
+import { isCalendarDate, OFFER_MESSAGE_MAX_LENGTH, type OfferEventInput } from "@nlistly/shared";
 import type { OfferStore } from "../../db/recruitment/offers.js";
 import { chatId } from "./interviewChatRoutes.js";
 export function createOfferRoutes({
@@ -41,12 +40,19 @@ export function createOfferRoutes({
         res.status(403).json({ error: "Cross-site offer writes are not allowed." });
         return;
       }
-      const input = req.body as Partial<OfferEventInput> | undefined;
+      const input = req.body as Record<string, unknown> | undefined;
       if (
         !req.is("application/json") ||
         !input ||
-        Object.keys(input).some((key) => !["kind", "body", "requestId"].includes(key)) ||
-        !["accepted", "declined", "negotiating", "message"].includes(input.kind ?? "") ||
+        typeof input !== "object" ||
+        Array.isArray(input) ||
+        Object.keys(input).some(
+          (key) => !["kind", "body", "requestId", "plannedEmploymentStartDate"].includes(key)
+        ) ||
+        (input.kind !== "accepted" &&
+          input.kind !== "declined" &&
+          input.kind !== "negotiating" &&
+          input.kind !== "message") ||
         typeof input.body !== "string" ||
         input.body.trim().length > OFFER_MESSAGE_MAX_LENGTH ||
         ((input.kind === "message" || input.kind === "negotiating") && !input.body.trim()) ||
@@ -61,11 +67,23 @@ export function createOfferRoutes({
         });
         return;
       }
-      await store.record(
-        Number(req.params.id),
-        { kind: input.kind!, body: input.body.trim(), requestId: input.requestId },
-        username(req)
-      );
+      const { kind, plannedEmploymentStartDate } = input;
+      const base = { body: input.body.trim(), requestId: input.requestId };
+      let command: OfferEventInput;
+      if (kind === "accepted") {
+        if (!isCalendarDate(plannedEmploymentStartDate)) {
+          res.status(400).json({ error: "Enter a valid employment start date (YYYY-MM-DD)." });
+          return;
+        }
+        command = { ...base, kind, plannedEmploymentStartDate };
+      } else {
+        if (Object.hasOwn(input, "plannedEmploymentStartDate")) {
+          res.status(400).json({ error: "Employment start date is only allowed for acceptance." });
+          return;
+        }
+        command = { ...base, kind };
+      }
+      await store.record(Number(req.params.id), command, username(req));
       res.status(201).json({ ok: true });
     } catch (error) {
       next(error);

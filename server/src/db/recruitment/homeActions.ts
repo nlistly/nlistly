@@ -17,11 +17,13 @@ import type {
 } from "@nlistly/shared";
 import {
   OFFER_STATE,
+  graduatePlacementAction,
   roleOrder,
   capabilityHomeActions,
   adminHomeActions,
   hasPermission,
 } from "@nlistly/shared";
+import { listHomeGraduatePlacementReminders } from "../graduates/read.js";
 import { countInductionWork, listHomeInductionItems } from "../induction/notificationTasks.js";
 import {
   createCapabilityHomeReader,
@@ -132,6 +134,7 @@ export const ACTION_MIN_ROLE: Record<HomeActionId, SecurityRole> = {
 };
 
 export function canRoleSeeAction(role: SecurityRole | null, id: string): boolean {
+  if (id === graduatePlacementAction.id) return hasPermission(role, "manage:graduates");
   if (id === "induction-work") return hasPermission(role, "manage:induction");
   const minRole = ACTION_MIN_ROLE[id as HomeActionId];
   if (!minRole) return false;
@@ -740,6 +743,11 @@ export function createHomeActionStore(
               });
           }
       }
+      if (!counters && canRoleSeeAction(role, graduatePlacementAction.id)) {
+        const pending = await listHomeGraduatePlacementReminders(db, employeeId, now);
+        if (pending.length)
+          actions.push({ ...graduatePlacementAction, count: pending.length, minRole: "graduate" });
+      }
       if (!counters && hasPermission(role, "manage:induction")) {
         const pending = await countInductionWork(db, employeeId);
         if (pending)
@@ -760,6 +768,11 @@ export function createHomeActionStore(
       now = new Date(),
       context = "visible"
     ): Promise<HomeActionItemsResponse> {
+      if (id === graduatePlacementAction.id)
+        return {
+          kind: "graduate-rotation-placement",
+          items: await listHomeGraduatePlacementReminders(db, employeeId, now),
+        };
       if (id === "induction-work")
         return {
           kind: "induction",

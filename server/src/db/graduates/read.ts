@@ -1,0 +1,255 @@
+import { and, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import {
+  hasPermission,
+  roleOrder,
+  type GraduatePlacementReminder,
+  type GraduateWorkspace,
+} from "@nlistly/shared";
+import type { Database, Tx } from "../induction/common.js";
+import * as s from "../schema.js";
+import { currentOperationalScope } from "../scope/operationalScope.js";
+import {
+  graduateCohortAssignmentRecorded,
+  graduateInductionMatch,
+  graduateInductionOrder,
+  inductionCohortAssignment,
+} from "./inductionCohort.js";
+
+const g = s.graduates;
+const r = s.graduateRotations;
+const t = s.graduateTemplates;
+const e = s.employees;
+const p = s.applicantProfiles;
+const placementRoles = roleOrder.filter((role) => hasPermission(role, "manage:graduates"));
+const name = (first: string, last: string) => `${first} ${last}`.trim();
+
+export async function readGraduateWorkspace(
+  tx: Tx,
+  administrator: boolean,
+  now = new Date()
+): Promise<GraduateWorkspace> {
+  const manual = alias(e, "graduate_manual_employee");
+  const linked = alias(e, "graduate_linked_employee");
+  const induction = s.inductions;
+  const cohort = s.inductionCohorts;
+  // The display and assignment use the same source identity and run precedence.
+  const inductionMembership = tx
+    .select({ cohortName: cohort.name, lifecycle: induction.lifecycle })
+    .from(induction)
+    .leftJoin(cohort, eq(cohort.id, induction.cohortId))
+    .where(graduateInductionMatch(g.sourceApplicationId, g.sourceEmployeeId))
+    .orderBy(...graduateInductionOrder())
+    .limit(1)
+    .as("graduate_induction_membership");
+  const rows = await tx
+    .select({
+      id: g.id,
+      inductionCohortName: inductionMembership.cohortName,
+      inductionLifecycle: inductionMembership.lifecycle,
+      inductionAssignmentRecorded: graduateCohortAssignmentRecorded(g.id),
+      programmeOrgUnitId: g.programmeOrgUnitId,
+      templateName: g.templateName,
+      placedAt: g.placedAt,
+      withdrawnAt: g.withdrawnAt,
+      withdrawalReason: g.withdrawalReason,
+      applicationId: g.sourceApplicationId,
+      sourceRarLink: s.rars.link,
+      workforceId: g.workforceEmployeeId,
+      profile: { first: p.firstName, last: p.lastName },
+      manual: {
+        id: manual.id,
+        first: manual.firstName,
+        last: manual.lastName,
+        disabled: manual.disabled,
+      },
+      linked: { id: linked.id, disabled: linked.disabled },
+      finalTeamId: g.finalTeamId,
+      finalOrgUnitId: g.finalOrgUnitId,
+      finalManagerId: g.finalManagerId,
+    })
+    .from(g)
+    .leftJoin(s.rarApplicants, eq(s.rarApplicants.id, g.sourceApplicationId))
+    .leftJoin(s.rars, eq(s.rars.id, s.rarApplicants.rarId))
+    .leftJoin(p, eq(p.id, s.rarApplicants.applicantProfileId))
+    .leftJoin(manual, eq(manual.id, g.sourceEmployeeId))
+    .leftJoin(linked, eq(linked.id, p.employeeId))
+    .leftJoinLateral(inductionMembership, sql`true`)
+    .orderBy(g.id);
+  const people = await tx
+    .select({
+      id: e.id,
+      teamId: e.teamId,
+      first: e.firstName,
+      last: e.lastName,
+      namecode: e.namecode,
+    })
+    .from(e)
+    .where(eq(e.disabled, false))
+    .orderBy(e.lastName, e.firstName, e.id);
+  const rotations = await tx
+    .select({
+      ...getTableColumns(r),
+      leadFirst: e.firstName,
+      leadLast: e.lastName,
+      leadNamecode: e.namecode,
+    })
+    .from(r)
+    .leftJoin(e, eq(e.id, r.leadId))
+    .orderBy(r.graduateId, r.position);
+  const due = new Map(
+    (await listPlacementReminders(tx, now)).map((row) => [row.graduateId, row.rotationId])
+  );
+  const rotationsByGraduate = new Map<
+    number,
+    GraduateWorkspace["graduates"][number]["rotations"]
+  >();
+  for (const {
+    graduateId,
+    startedAt,
+    completedAt,
+    leadFirst,
+    leadLast,
+    ...rotation
+  } of rotations) {
+    const list = rotationsByGraduate.get(graduateId) ?? [];
+    list.push({
+      ...rotation,
+      startedAt: startedAt?.toISOString() ?? null,
+      completedAt: completedAt?.toISOString() ?? null,
+      leadName:
+        leadFirst === null && leadLast === null ? null : name(leadFirst ?? "", leadLast ?? ""),
+    });
+    rotationsByGraduate.set(graduateId, list);
+  }
+  const templates = await tx
+    .select()
+    .from(t)
+    .where(administrator ? undefined : eq(t.enabled, true))
+    .orderBy(t.name, t.id);
+  const teams = await tx
+    .select({
+      id: s.teams.id,
+      name: s.teams.name,
+      orgUnitId: s.teams.orgUnitId,
+      department: s.orgUnits.name,
+    })
+    .from(s.teams)
+    .innerJoin(s.orgUnits, eq(s.teams.orgUnitId, s.orgUnits.id))
+    .orderBy(s.orgUnits.name, s.teams.name, s.teams.id);
+  const cohorts = await tx
+    .select({ id: s.inductionCohorts.id, name: s.inductionCohorts.name })
+    .from(s.inductionCohorts)
+    .orderBy(s.inductionCohorts.name, s.inductionCohorts.id);
+  const departments = await tx
+    .select({ id: s.orgUnits.id, name: s.orgUnits.name })
+    .from(s.orgUnits);
+  return {
+    departments,
+    canConfigureTemplates: administrator,
+    templates,
+    teams,
+    cohorts,
+    employees: people.map(({ first, last, id, teamId, namecode }) => ({
+      id,
+      teamId,
+      name: name(first, last),
+      namecode,
+    })),
+    graduates: rows.map((row) => {
+      const person = row.profile ?? row.manual;
+      const employee = row.manual ?? row.linked;
+      const employeeId =
+        employee &&
+        !employee.disabled &&
+        (row.workforceId === null || row.workforceId === employee.id)
+          ? employee.id
+          : null;
+      return {
+        id: row.id,
+        name: person ? name(person.first, person.last) : "Graduate",
+        inductionCohortName: row.inductionCohortName,
+        inductionCohortAssignment: inductionCohortAssignment(
+          { sourceApplicationId: row.applicationId, withdrawnAt: row.withdrawnAt },
+          row.inductionLifecycle === "open" || row.inductionLifecycle === "completed"
+            ? { lifecycle: row.inductionLifecycle, assigned: row.inductionCohortName !== null }
+            : null,
+          row.manual?.disabled === false,
+          row.inductionAssignmentRecorded
+        ),
+        employeeId,
+        withdrawal:
+          row.withdrawnAt && row.withdrawalReason !== null
+            ? { at: row.withdrawnAt.toISOString(), reason: row.withdrawalReason }
+            : null,
+        sourceApplicationId: row.applicationId,
+        sourceRarLink: row.sourceRarLink,
+        placementDueRotationId: due.get(row.id) ?? null,
+        programmeOrgUnitId: row.programmeOrgUnitId,
+        templateName: row.templateName,
+        placedAt: row.placedAt?.toISOString() ?? null,
+        placement:
+          row.finalTeamId !== null && row.finalOrgUnitId !== null && row.finalManagerId !== null
+            ? { teamId: row.finalTeamId, orgUnitId: row.finalOrgUnitId, leadId: row.finalManagerId }
+            : null,
+        rotations: rotationsByGraduate.get(row.id) ?? [],
+      };
+    }),
+  };
+}
+
+// The first unstarted rotation owns the reminder, even when its predecessor
+// is still active. Do not skip an assigned upcoming rotation to find a later gap.
+async function listPlacementReminders(
+  reader: Database | Tx,
+  now: Date,
+  homeActor?: number
+): Promise<GraduatePlacementReminder[]> {
+  const earlier = alias(r, "earlier_unstarted");
+  const org = s.organisationControl;
+  const today = sql`(${now.toISOString()}::timestamptz at time zone
+    coalesce((select ${org.timeZone} from ${org} where ${org.id} = 1), 'UTC'))::date`;
+  const rows = await reader
+    .select({
+      graduateId: g.id,
+      rotationId: r.id,
+      title: r.title,
+      startsOn: r.startsOn,
+      name: sql<string>`trim(concat_ws(' ', coalesce(${p.firstName}, ${e.firstName}), coalesce(${p.lastName}, ${e.lastName})))`,
+    })
+    .from(r)
+    .innerJoin(g, eq(g.id, r.graduateId))
+    .leftJoin(s.rarApplicants, eq(s.rarApplicants.id, g.sourceApplicationId))
+    .leftJoin(p, eq(p.id, s.rarApplicants.applicantProfileId))
+    .leftJoin(e, eq(e.id, g.sourceEmployeeId))
+    .where(
+      and(
+        isNull(g.placedAt),
+        isNull(g.withdrawnAt),
+        isNull(r.startedAt),
+        isNull(r.leadId),
+        sql`${r.startsOn} <= ${today} + 21`,
+        sql`not exists (select 1 from ${r} as ${earlier}
+        where ${earlier.graduateId} = ${r.graduateId}
+          and ${earlier.position} < ${r.position}
+          and ${earlier.startedAt} is null)`,
+        homeActor === undefined
+          ? undefined
+          : sql`exists (
+        select 1 from ${e} as graduate_operator
+        where graduate_operator.id = ${homeActor}
+          and not graduate_operator.disabled
+          and graduate_operator.namecode <> ''
+          and graduate_operator."securityRole" in ${placementRoles}
+      )`
+      )
+    )
+    .orderBy(r.startsOn, g.id);
+  return rows.map(({ name, ...row }) => ({ ...row, graduateName: name || "Graduate" }));
+}
+
+export function listHomeGraduatePlacementReminders(reader: Database, actor: number, now: Date) {
+  return currentOperationalScope()?.actorEmployeeId === actor
+    ? listPlacementReminders(reader, now, actor)
+    : Promise.resolve([]);
+}

@@ -61,6 +61,7 @@
                 required />
             </v-col>
             <v-col cols="12">
+              <v-checkbox v-model="form.isGraduate" label="Graduate requisition" hide-details />
               <v-text-field v-model="form.why" label="Why" />
             </v-col>
             <v-col cols="12" md="6">
@@ -205,6 +206,7 @@ const form = ref<RarForm>({
   orgUnitId: null,
   hiringManagerEmployeeId: null,
   recruiterEmployeeIds: [],
+  isGraduate: false,
   link: "",
   req: "",
   why: "",
@@ -220,6 +222,7 @@ function emptyForm(): RarForm {
     orgUnitId: null,
     hiringManagerEmployeeId: null,
     recruiterEmployeeIds: [],
+    isGraduate: false,
     link: "",
     req: "",
     why: "",
@@ -257,6 +260,7 @@ watch(
         orgUnitId: props.rar.orgUnitId ?? null,
         hiringManagerEmployeeId: props.rar.hiringManagerEmployeeId ?? null,
         recruiterEmployeeIds: [...(props.rar.recruiterEmployeeIds ?? [])],
+        isGraduate: props.rar.isGraduate ?? false,
         link: props.rar.link,
         req: props.rar.req ?? "",
         why: props.rar.why ?? "",

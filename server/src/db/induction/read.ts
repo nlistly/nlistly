@@ -126,6 +126,7 @@ async function summaries(db: Reader, op: InductionOperator, where: SQL, q?: Indu
       >`case when ${s.applicantProfiles.employeeId} is null then ${s.applicantProfiles.id} end`.mapWith(
         s.applicantProfiles.id
       ),
+      sourceRarLink: rars.link,
       sourceRar: hasPermission(op.role, "manage:applicants")
         ? sql<
             number | null
@@ -185,6 +186,7 @@ async function summaries(db: Reader, op: InductionOperator, where: SQL, q?: Indu
       disciplineName,
       teamName,
       sourceRar,
+      sourceRarLink,
       sourceProfileId,
     }): InductionSummary => {
       const phaseProgress = {
@@ -208,6 +210,7 @@ async function summaries(db: Reader, op: InductionOperator, where: SQL, q?: Indu
             : {
                 kind: "recruitment",
                 applicationId: run.sourceApplicationId!,
+                rarLink: sourceRarLink,
                 ...(sourceRar && sourceProfileId && hasPermission(op.role, "manage:people")
                   ? { applicantProfileId: sourceProfileId }
                   : {}),

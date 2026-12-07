@@ -73,13 +73,29 @@
         : 'Confirm that the candidate declined. This moves the applicant to Rejected - Offer, releases the position and alerts the hiring manager to consider other applicants.'
     "
     :loading="busy"
+    :disabled="pending === 'accepted' && !validStartDate"
     :error="error"
-    @confirm="pending && record(pending)" />
+    @confirm="pending && record(pending)">
+    <v-text-field
+      v-if="pending === 'accepted'"
+      v-model="employmentStartDate"
+      label="Employment start date"
+      type="date"
+      required
+      :disabled="busy"
+      :error-messages="employmentStartDate && !validStartDate ? ['Enter a valid date.'] : []" />
+  </confirm-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, onBeforeUnmount } from "vue";
-import { canRecordOfferOutcome, type OfferDetails, type OfferEventKind } from "@nlistly/shared";
+import {
+  canRecordOfferOutcome,
+  isCalendarDate,
+  type OfferDetails,
+  type OfferEventInput,
+  type OfferEventKind,
+} from "@nlistly/shared";
 import NoticeMessage from "@/components/common/NoticeMessage.vue";
 import LoadingIndicator from "@/components/common/LoadingIndicator.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
@@ -102,13 +118,19 @@ const loading = ref(false);
 const busy = ref(false);
 const draft = ref("");
 const pending = ref<"accepted" | "declined" | null>(null);
+const employmentStartDate = ref("");
+const validStartDate = computed(() => isCalendarDate(employmentStartDate.value));
+function resetOutcome() {
+  pending.value = null;
+  employmentStartDate.value = "";
+}
 const confirmationOpen = computed({
   get: () => pending.value !== null,
   set: (open: boolean) => {
-    if (!open && !busy.value) pending.value = null;
+    if (!open && !busy.value) resetOutcome();
   },
 });
-let retry: { kind: OfferEventKind; body: string; requestId: string } | null = null;
+let retry: OfferEventInput | null = null;
 let generation = 0;
 let readGeneration = 0;
 const labels: Record<OfferEventKind, string> = {
@@ -124,7 +146,7 @@ async function load() {
   draft.value = "";
   readError.value = "";
   busy.value = false;
-  pending.value = null;
+  resetOutcome();
   retry = null;
   loading.value = true;
   await refresh(visit);
@@ -140,7 +162,8 @@ async function refresh(visit: number) {
       if ([401, 403, 404].includes(response.status)) {
         details.value = null;
         draft.value = "";
-        pending.value = null;
+        resetOutcome();
+        retry = null;
       }
       throw new Error(body.error ?? "Unable to load offer.");
     }
@@ -155,6 +178,7 @@ async function refresh(visit: number) {
 function confirmOutcome(kind: "accepted" | "declined") {
   if (busy.value || !details.value?.canManage) return;
   error.value = "";
+  if (pending.value !== kind) resetOutcome();
   pending.value = kind;
 }
 async function record(kind: OfferEventKind) {
@@ -162,11 +186,23 @@ async function record(kind: OfferEventKind) {
   const body = draft.value.trim();
   if (kind !== "message" && !canRecord.value) return;
   if ((kind === "message" || kind === "negotiating") && !body) return;
+  const date = kind === "accepted" ? employmentStartDate.value : undefined;
+  if (kind === "accepted" && !isCalendarDate(date)) return;
   const visit = generation;
   const id = details.value.applicantId;
   ++readGeneration;
-  if (!retry || retry.kind !== kind || retry.body !== body)
-    retry = { kind, body, requestId: crypto.randomUUID() };
+  if (
+    !retry ||
+    retry.kind !== kind ||
+    retry.body !== body ||
+    retry.plannedEmploymentStartDate !== date
+  ) {
+    const base = { body, requestId: crypto.randomUUID() };
+    retry =
+      kind === "accepted"
+        ? { ...base, kind, plannedEmploymentStartDate: employmentStartDate.value }
+        : { ...base, kind };
+  }
   busy.value = true;
   error.value = "";
   try {
@@ -179,7 +215,7 @@ async function record(kind: OfferEventKind) {
     if (visit !== generation) return;
     if (!response.ok) throw new Error(result.error ?? "Unable to save offer update.");
     draft.value = "";
-    pending.value = null;
+    resetOutcome();
     retry = null;
     // An acknowledged command is never replayed when its readback fails.
     if (kind === "accepted" || kind === "declined") {

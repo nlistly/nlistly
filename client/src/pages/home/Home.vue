@@ -159,9 +159,11 @@ import {
   capabilityHomeActions,
   capabilityHomeDestination,
   adminHomeActions,
+  graduatePlacementAction,
   adminHomeDestination,
 } from "@nlistly/shared";
 import type {
+  GraduatePlacementReminder,
   HomeAction,
   HomeActionApplicantItem,
   HomeActionInterviewItem,
@@ -260,13 +262,18 @@ const actionGroups = computed<{ label: string; actions: HomeAction[] }[]>(() => 
   const recruitment = actions.value.filter(
     (action) =>
       action.id !== "induction-work" &&
+      action.id !== graduatePlacementAction.id &&
       !capabilityHomeDestination(action.id) &&
       !adminHomeDestination(action.id)
   );
   const induction = actions.value.filter(
     (action) => action.id === "induction-work" && action.count > 0
   );
+  const graduates = actions.value.filter(
+    (action) => action.id === graduatePlacementAction.id && action.count > 0
+  );
   return [
+    ...(graduates.length ? [{ label: "Graduates", actions: graduates }] : []),
     ...(recruitment.length ? [{ label: "Recruitment", actions: recruitment }] : []),
     ...(induction.length ? [{ label: "Induction", actions: induction }] : []),
     {
@@ -305,6 +312,7 @@ const items = ref<
     | HomeActionInterviewItem[]
     | HomeActionScheduleItem[]
     | HomeActionInductionItem[]
+    | GraduatePlacementReminder[]
   >
 >({});
 const itemsLoading = ref<Record<string, boolean>>({});

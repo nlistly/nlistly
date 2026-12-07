@@ -150,6 +150,7 @@ describe.skipIf(!explicit)("offer management through HTTP and PostgreSQL", () =>
           kind,
           body: "Candidate response",
           requestId: "00000000-0000-4000-8000-000000000021",
+          ...(kind === "accepted" ? { plannedEmploymentStartDate: "2024-02-29" } : {}),
         })
         .expect(403);
       expect(await f.database.select().from(s.offerEvents)).toEqual([]);
@@ -226,6 +227,10 @@ describe.skipIf(!explicit)("offer management through HTTP and PostgreSQL", () =>
       .patch(`/api/applicants/${application}/workflow-state`)
       .send({ workflowStateId: hired.id })
       .expect(409);
+    await client
+      .post(`/api/rars/${rar}/applicants/workflow-state`)
+      .send({ applicantIds: [application], workflowStateId: hired.id })
+      .expect(409);
     expect(await f.database.select().from(s.offerEvents)).toEqual([]);
   });
   it("lets the recruiter confirm acceptance and retains the occupied slot as Hired", async () => {
@@ -235,6 +240,7 @@ describe.skipIf(!explicit)("offer management through HTTP and PostgreSQL", () =>
       .post(`/api/applicants/${application}/offer/events`)
       .send({
         kind: "accepted",
+        plannedEmploymentStartDate: "2024-02-29",
         body: "Confirmed by candidate",
         requestId: "00000000-0000-4000-8000-000000000001",
       })
@@ -253,6 +259,7 @@ describe.skipIf(!explicit)("offer management through HTTP and PostgreSQL", () =>
         body: "Confirmed by candidate",
       }),
     ]);
+    expect(saved.events[0]).not.toHaveProperty("plannedEmploymentStartDate");
     const hiringManager = await login("manager");
     expect(
       (await hiringManager.get(`/api/rars/${rar}/final-assessment`).expect(200)).body.applicants
@@ -348,7 +355,12 @@ describe.skipIf(!explicit)("offer management through HTTP and PostgreSQL", () =>
     await user.get(`/api/applicants/${application}/offer`).expect(403);
     await user
       .post(`/api/applicants/${application}/offer/events`)
-      .send({ kind: "accepted", body: "", requestId: "00000000-0000-4000-8000-000000000006" })
+      .send({
+        kind: "accepted",
+        body: "",
+        plannedEmploymentStartDate: "2024-02-29",
+        requestId: "00000000-0000-4000-8000-000000000006",
+      })
       .expect(403);
     await user.get("/api/home-actions/offer-updates/items").expect(403);
     const client = await login("recruiter");
@@ -367,20 +379,20 @@ describe.skipIf(!explicit)("offer management through HTTP and PostgreSQL", () =>
   });
   it("deduplicates retries and rejects conflicting or competing terminal outcomes", async () => {
     const client = await login("recruiter");
-    const input = {
-      kind: "accepted",
+    const command = {
       body: "Confirmed",
       requestId: "00000000-0000-4000-8000-000000000008",
     };
+    const input = { ...command, kind: "accepted", plannedEmploymentStartDate: "2024-02-29" };
     await client.post(`/api/applicants/${application}/offer/events`).send(input).expect(201);
     await client.post(`/api/applicants/${application}/offer/events`).send(input).expect(201);
     await client
       .post(`/api/applicants/${application}/offer/events`)
-      .send({ ...input, kind: "declined" })
+      .send({ ...command, kind: "declined" })
       .expect(409);
     await client
       .post(`/api/applicants/${application}/offer/events`)
-      .send({ ...input, kind: "declined", requestId: "00000000-0000-4000-8000-000000000009" })
+      .send({ ...command, kind: "declined", requestId: "00000000-0000-4000-8000-000000000009" })
       .expect(409);
     expect(await f.database.select().from(s.offerEvents)).toHaveLength(1);
   });
@@ -408,31 +420,66 @@ describe.skipIf(!explicit)("offer management through HTTP and PostgreSQL", () =>
     await client.delete(`/api/applicants/${application}`).expect(409);
     expect(await f.database.select().from(s.offerEvents)).toHaveLength(1);
   });
-  it("rolls back the stage and offer event when the audit insert fails", async () => {
+  it("rejects invalid date-bearing commands at the store boundary without writing", async () => {
+    const store = createOfferStore(f.database);
     const before = await f.database.select().from(s.rarApplicants);
-    await f.pool.query(
-      "CREATE FUNCTION reject_offer_audit() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''fixture audit failure''; END'"
-    );
-    await f.pool.query(
-      "CREATE TRIGGER reject_offer_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION reject_offer_audit()"
-    );
-    try {
+    const audits = await f.database.select().from(s.auditEvents).orderBy(s.auditEvents.id);
+    const base = { body: "", requestId: "00000000-0000-4000-8000-000000000010" };
+    const invalid = [
+      { ...base, kind: "accepted" },
+      { ...base, kind: "accepted", plannedEmploymentStartDate: "2025-02-29" },
+      { ...base, kind: "declined", plannedEmploymentStartDate: "2024-02-29" },
+    ];
+    for (const input of invalid) {
       await expect(
-        createOfferStore(f.database).record(
-          application,
-          { kind: "declined", body: "Declined", requestId: "00000000-0000-4000-8000-000000000010" },
-          "offer-recruiter"
-        )
-      ).rejects.toMatchObject({
-        cause: expect.objectContaining({ message: "fixture audit failure" }),
-      });
-      expect(await f.database.select().from(s.rarApplicants)).toEqual(before);
-      expect(await f.database.select().from(s.offerEvents)).toEqual([]);
-    } finally {
-      await f.pool.query("DROP TRIGGER reject_offer_audit ON audit_events");
-      await f.pool.query("DROP FUNCTION reject_offer_audit()");
+        store.record(application, input as Parameters<typeof store.record>[1], "offer-recruiter")
+      ).rejects.toMatchObject({ status: 400 });
     }
+    expect(await f.database.select().from(s.rarApplicants)).toEqual(before);
+    expect(await f.database.select().from(s.auditEvents).orderBy(s.auditEvents.id)).toEqual(audits);
+    expect(await f.database.select().from(s.offerEvents)).toEqual([]);
+    expect(await f.database.select().from(s.inductions)).toEqual([]);
   });
+  it.each(["accepted", "declined"] as const)(
+    "rolls back %s and any induction when the offer workflow audit fails",
+    async (kind) => {
+      const before = await f.database.select().from(s.rarApplicants);
+      const audits = await f.database.select().from(s.auditEvents).orderBy(s.auditEvents.id);
+      await f.pool.query(
+        "CREATE FUNCTION reject_offer_audit() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''fixture audit failure''; END'"
+      );
+      await f.pool.query(
+        "CREATE TRIGGER reject_offer_audit BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.\"entityType\" = 'rar_applicant' AND NEW.details->>'source' = 'offer') EXECUTE FUNCTION reject_offer_audit()"
+      );
+      try {
+        await expect(
+          createOfferStore(f.database).record(
+            application,
+            kind === "accepted"
+              ? {
+                  kind,
+                  body: "Accepted",
+                  requestId: "00000000-0000-4000-8000-000000000010",
+                  plannedEmploymentStartDate: "2024-02-29",
+                }
+              : { kind, body: "Declined", requestId: "00000000-0000-4000-8000-000000000010" },
+            "offer-recruiter"
+          )
+        ).rejects.toMatchObject({
+          cause: expect.objectContaining({ code: "P0001", message: "fixture audit failure" }),
+        });
+        expect(await f.database.select().from(s.rarApplicants)).toEqual(before);
+        expect(await f.database.select().from(s.offerEvents)).toEqual([]);
+        expect(await f.database.select().from(s.inductions)).toEqual([]);
+        expect(await f.database.select().from(s.auditEvents).orderBy(s.auditEvents.id)).toEqual(
+          audits
+        );
+      } finally {
+        await f.pool.query("DROP TRIGGER reject_offer_audit ON audit_events");
+        await f.pool.query("DROP FUNCTION reject_offer_audit()");
+      }
+    }
+  );
   it("includes retained offer events and read cursors in full exports", async () => {
     const client = await login("recruiter");
     await client

@@ -7,6 +7,34 @@
 
   <action-items-empty-state v-else-if="rows.length === 0" />
 
+  <v-data-table
+    v-else-if="action.id === 'graduate-rotation-placement'"
+    :headers="graduatePlacementHeaders"
+    :items="graduatePlacements"
+    item-value="rotationId"
+    :items-per-page="10">
+    <template #item="{ item }">
+      <tr>
+        <td>{{ item.graduateName }}</td>
+        <td>{{ item.title }}</td>
+        <td>{{ item.startsOn }}</td>
+        <td>
+          <v-btn
+            size="small"
+            variant="tonal"
+            :to="
+              homeActionTargetUrl(
+                `/graduates?graduate=${item.graduateId}#rotation-${item.rotationId}`,
+                context
+              )
+            ">
+            Open rotation
+          </v-btn>
+        </td>
+      </tr>
+    </template>
+  </v-data-table>
+
   <v-card v-else-if="action.id === 'induction-work'" variant="outlined" class="mb-8">
     <template #title>
       <span class="text-wrap">
@@ -187,6 +215,7 @@ import type {
   HomeAction,
   HomeActionInductionItem,
   HomeActionContext,
+  GraduatePlacementReminder,
   HomeActionApplicantItem,
   HomeActionInterviewItem,
   HomeActionScheduleItem,
@@ -207,10 +236,18 @@ const props = withDefaults(
       | HomeActionInterviewItem[]
       | HomeActionScheduleItem[]
       | HomeActionInductionItem[]
+      | GraduatePlacementReminder[]
       | null;
   }>(),
   { items: null, context: "visible" }
 );
+const graduatePlacements = computed(() => (props.items ?? []) as GraduatePlacementReminder[]);
+const graduatePlacementHeaders = [
+  { title: "Graduate", key: "graduateName" },
+  { title: "Rotation", key: "title" },
+  { title: "Planned start", key: "startsOn" },
+  { title: "Action", key: "action", sortable: false },
+];
 const inductionRows = computed(() => (props.items ?? []) as HomeActionInductionItem[]);
 
 type Column =

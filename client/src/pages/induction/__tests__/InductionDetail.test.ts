@@ -188,10 +188,11 @@ describe("induction detail lifecycle", () => {
     initial.source = {
       kind: "recruitment",
       applicationId: 24,
+      rarLink: "ENG-0024",
       applicantProfileId: 83,
       recruitmentHref: "/hiring-decisions/2?applicantId=24",
     };
-    const { router, replace, button, fetcher, documentRoot } = await setup(async () =>
+    const { router, replace, button, fetcher, documentRoot, wrapper } = await setup(async () =>
       response(initial)
     );
     replace(1, "admin");
@@ -205,6 +206,8 @@ describe("induction detail lifecycle", () => {
       if (path === "/api/employees") return response([]);
       throw new Error(`Unexpected request ${path}`);
     });
+    expect(wrapper.text()).toContain("ENG-0024");
+    expect(wrapper.text()).not.toContain("Application #24");
     await button("Link to employee").trigger("click");
     await flushPromises();
     expect(documentRoot.get('[role="dialog"]').text()).toContain("Create or link employee");

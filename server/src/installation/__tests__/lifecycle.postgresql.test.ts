@@ -460,6 +460,10 @@ describe.skipIf(!explicit)("fresh installation on explicitly owned PostgreSQL 18
         state: "setup",
         stage: "administrator",
       });
+      expect((await fixture.pool.query("SELECT id FROM graduate_templates")).rows).toEqual([]);
+      expect(
+        (await fixture.pool.query("SELECT count(*)::int AS n FROM __drizzle_migrations")).rows
+      ).toEqual([{ n: 6 }]);
       const manifest = JSON.parse(
         await readFile(new URL("../../../installation/manifest.json", import.meta.url), "utf8")
       );
@@ -491,6 +495,14 @@ describe.skipIf(!explicit)("fresh installation on explicitly owned PostgreSQL 18
           }
         }
         const addedRelations = [
+          "graduate_rars",
+          "graduate_reviews",
+          "graduate_rotations",
+          "graduate_rotations_id_seq",
+          "graduate_templates",
+          "graduate_templates_id_seq",
+          "graduates",
+          "graduates_id_seq",
           "induction_categories",
           "induction_categories_id_seq",
           "induction_category_versions",

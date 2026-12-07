@@ -14,6 +14,7 @@ import {
 import {
   auditEvents,
   employees,
+  graduateRars,
   locations,
   locationRooms,
   orgUnits,
@@ -171,6 +172,7 @@ export function createRarStore(db: Database = productionDb): RarStore {
       return db
         .select({
           id: rars.id,
+          isGraduate: sql<boolean>`exists (select 1 from ${graduateRars} where ${graduateRars.rarId} = ${rars.id})`,
           orgUnitId: rars.orgUnitId,
           orgUnitName: orgUnits.name,
           hiringManagerEmployeeId: rars.hiringManagerEmployeeId,
@@ -272,7 +274,7 @@ export function createRarStore(db: Database = productionDb): RarStore {
         const ownership = await validateRarOwnership(tx, input);
         await validateRarLookups(tx, input);
         await validateReq(tx, input.req);
-        const { recruiterEmployeeIds: _ids, ...fields } = input;
+        const { recruiterEmployeeIds: _ids, isGraduate, ...fields } = input;
         const [result] = await tx
           .insert(rars)
           .values({
@@ -283,6 +285,7 @@ export function createRarStore(db: Database = productionDb): RarStore {
           })
           .returning({ id: rars.id });
         const id = result.id;
+        if (isGraduate) await tx.insert(graduateRars).values({ rarId: id });
         await tx
           .insert(rarRecruiters)
           .values(ownership.recruiterEmployeeIds!.map((employeeId) => ({ rarId: id, employeeId })));
@@ -297,6 +300,7 @@ export function createRarStore(db: Database = productionDb): RarStore {
         const [rar] = await tx.select().from(rars).where(eq(rars.id, id));
         return {
           ...rar,
+          isGraduate: isGraduate ?? false,
           recruiterEmployeeIds: ownership.recruiterEmployeeIds,
           responsibilityNeedsAssignment: false,
         };
@@ -314,7 +318,7 @@ export function createRarStore(db: Database = productionDb): RarStore {
         const ownership = await validateRarOwnership(tx, input, existing);
         await validateRarLookups(tx, input);
         await validateReq(tx, input.req, id);
-        const { recruiterEmployeeIds, ...fields } = input;
+        const { recruiterEmployeeIds, isGraduate, ...fields } = input;
         await tx
           .update(rars)
           .set({
@@ -324,6 +328,16 @@ export function createRarStore(db: Database = productionDb): RarStore {
             updatedAt: new Date(),
           })
           .where(eq(rars.id, id));
+        const [marker] =
+          isGraduate === undefined
+            ? []
+            : await tx
+                .select({ rarId: graduateRars.rarId })
+                .from(graduateRars)
+                .where(eq(graduateRars.rarId, id));
+        if (isGraduate === true && !marker) await tx.insert(graduateRars).values({ rarId: id });
+        if (isGraduate === false && marker)
+          await tx.delete(graduateRars).where(eq(graduateRars.rarId, id));
         if (recruiterEmployeeIds !== undefined) {
           await tx.delete(rarRecruiters).where(eq(rarRecruiters.rarId, id));
           if (recruiterEmployeeIds.length)
@@ -337,10 +351,20 @@ export function createRarStore(db: Database = productionDb): RarStore {
           action: "updated",
           changedBy: username,
           changedByEmployeeId: currentOperationalScope()!.actorEmployeeId,
-          details: { before: existing, after: input },
+          details: {
+            before: isGraduate === undefined ? existing : { ...existing, isGraduate: !!marker },
+            after: input,
+          },
         });
         const [updated] = await tx.select().from(rars).where(eq(rars.id, id));
-        return updated;
+        const [current] =
+          isGraduate === undefined
+            ? await tx
+                .select({ rarId: graduateRars.rarId })
+                .from(graduateRars)
+                .where(eq(graduateRars.rarId, id))
+            : [];
+        return { ...updated, isGraduate: isGraduate ?? !!current };
       }).catch(mapReqConflict);
     },
     async remove(id, username) {

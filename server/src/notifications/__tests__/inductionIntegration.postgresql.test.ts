@@ -232,7 +232,12 @@ describe.skipIf(!url)("actual induction writes and captured pushes", () => {
       .values({ rarId: rar!.id, applicantProfileId: profile!.id, workflowStateId: offer!.id })
       .returning();
     const offers = createOfferStore(db);
-    const command = { kind: "accepted", body: "", requestId: randomUUID() } as const;
+    const command = {
+      kind: "accepted",
+      body: "",
+      requestId: randomUUID(),
+      plannedEmploymentStartDate: "2024-02-29",
+    } as const;
     await offers.record(application!.id, command, "offer-recorder");
     await offers.record(application!.id, command, "offer-recorder");
     const runs = await db

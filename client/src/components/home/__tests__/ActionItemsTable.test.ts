@@ -558,3 +558,35 @@ describe("ActionItemsTable - final-assessments branch", () => {
     expect(link?.text()).toContain("Review");
   });
 });
+
+it("links each graduate placement reminder to its graduate and exact rotation", () => {
+  const wrapper = mount(ActionItemsTable, {
+    props: {
+      action: {
+        id: "graduate-rotation-placement",
+        label: "Graduate rotations to assign",
+        icon: "mdi-calendar-account-outline",
+        minRole: "graduate",
+        count: 1,
+      },
+      context: "mine",
+      loading: false,
+      errorMessage: null,
+      items: [
+        {
+          graduateId: 73,
+          graduateName: "Ari Graduate",
+          rotationId: 101,
+          title: "Systems",
+          startsOn: "2027-01-25",
+        },
+      ],
+    },
+    global: { plugins: [router], stubs: STUBS },
+  });
+  const row = wrapper.get("tbody tr");
+  expect(row.text()).toContain("Ari Graduate");
+  expect(row.text()).toContain("Systems");
+  expect(row.text()).toContain("2027-01-25");
+  expect(row.get("a").attributes("href")).toBe("/graduates?graduate=73&context=mine#rotation-101");
+});

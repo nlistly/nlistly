@@ -1,3 +1,4 @@
+import type { GraduatePlacementReminder } from "./graduates/graduates.js";
 export * from "./recruitment/scheduling.js";
 export * from "./capability/capability.js";
 export * from "./capability/capabilityLabels.js";
@@ -37,7 +38,7 @@ export type HomeAction = {
   label: string;
   icon: string;
   count: number;
-  minRole: "user" | "recruiter" | "manager" | "admin" | "induction";
+  minRole: SecurityRole;
 };
 
 export type HomeActionsResponse = {
@@ -89,12 +90,13 @@ export type HomeActionInductionItem = {
   taskTitles: string[];
 };
 export type HomeActionItemsResponse =
+  | { kind: "graduate-rotation-placement"; items: GraduatePlacementReminder[] }
   | { kind: "induction"; items: HomeActionInductionItem[] }
   | { kind: "applicant"; items: HomeActionApplicantItem[] }
   | { kind: "interview"; items: HomeActionInterviewItem[] }
   | { kind: "schedule"; items: HomeActionScheduleItem[] };
 
-export type SecurityRole = "user" | "induction" | "recruiter" | "manager" | "admin";
+export type SecurityRole = "user" | "induction" | "graduate" | "recruiter" | "manager" | "admin";
 
 export type Permission =
   | "view:teams"
@@ -111,6 +113,7 @@ export type Permission =
   | "manage:settings"
   | "manage:question-bank"
   | "manage:interviews"
+  | "manage:graduates"
   | "manage:induction"
   | "manage:people"
   | "manage:rar"
@@ -140,6 +143,7 @@ const baseManager: Permission[] = [
 ];
 const baseAdmin: Permission[] = [
   ...baseManager,
+  "manage:graduates",
   "view:settings",
   "manage:settings",
   "manage:security",
@@ -152,6 +156,7 @@ const baseAdmin: Permission[] = [
 
 export const rolePermissions: Record<SecurityRole, Permission[]> = {
   user: baseUser,
+  graduate: [...baseUser, "manage:graduates"],
   induction: [...baseUser, "manage:induction"],
   recruiter: baseRecruiter,
   manager: baseManager,
@@ -159,7 +164,14 @@ export const rolePermissions: Record<SecurityRole, Permission[]> = {
 };
 
 /** Canonical role list in display order. Action grants must use the permission matrix. */
-export const roleOrder: SecurityRole[] = ["user", "induction", "recruiter", "manager", "admin"];
+export const roleOrder: SecurityRole[] = [
+  "user",
+  "graduate",
+  "induction",
+  "recruiter",
+  "manager",
+  "admin",
+];
 
 export function isSecurityRole(value: unknown): value is SecurityRole {
   return roleOrder.some((role) => role === value);
@@ -234,6 +246,7 @@ export type AuthenticatedUser = {
 
 export type Rar = {
   id: number;
+  isGraduate?: boolean;
   orgUnitId?: number;
   orgUnitName?: string;
   hiringManagerEmployeeId?: number | null;
@@ -868,6 +881,7 @@ export type FinalAssessmentResponse = {
 /** Named transition targets are resolved at runtime, never by seed IDs. */
 export const FINAL_ASSESSMENT_STATE = "Final assessment";
 export * from "./recruitment/offers.js";
+export { isCalendarDate } from "./calendarDate.js";
 export const OFFER_STATE = "Offer";
 export const HIRED_STATE = "Hired";
 export const NEW_STATE = "New";
@@ -1029,3 +1043,4 @@ export * from "./recruitment/requisitionLinks.js";
 export * from "./recruitment/interviewCalendar.js";
 export * from "./recruitment/workday.js";
 export * from "./induction/induction.js";
+export * from "./graduates/graduates.js";

@@ -176,8 +176,9 @@ afterEach(() => {
 });
 
 describe("Role permissions capability integration", () => {
-  it("shows every canonical permission, including the specialist induction grant", async () => {
+  it("shows every canonical permission, including the specialist induction and graduate grants", async () => {
     const { wrapper } = await mountPage("manager");
+    expect(wrapper.get('[data-test="role-table"] thead').text()).toContain("Graduate coordinator");
     const rows = wrapper.findAll('[data-test="role-table"] tbody tr');
     expect(wrapper.get('[data-test="role-table"] thead').text()).toContain("Induction coordinator");
     expect(
@@ -185,6 +186,17 @@ describe("Role permissions capability integration", () => {
         .find((row) => row.text().includes("Manage inductions within scope"))!
         .findAll('[data-test="perm-check"]')
     ).toHaveLength(3);
+    const graduate = rows.find((row) =>
+      row.text().includes("Manage graduates across the organisation")
+    )!;
+    expect(graduate.findAll('[data-test="perm-check"]')).toHaveLength(2);
+    for (const role of ["graduate", "admin"] as const)
+      expect(
+        graduate
+          .findAll("td")
+          [roleOrder.indexOf(role) + 1]?.find('[data-test="perm-check"]')
+          .exists()
+      ).toBe(true);
     const canonical = new Set(roleOrder.flatMap((role) => rolePermissions[role]));
     expect(rows).toHaveLength(canonical.size);
     for (const [index, role] of roleOrder.entries()) {
@@ -203,8 +215,8 @@ describe("Role permissions capability integration", () => {
           candidate.text().includes("View the company-wide basic Org directory")
         )!
         .findAll('[data-test="perm-check"]')
-    ).toHaveLength(5);
-    expect(row!.findAll('[data-test="perm-check"]')).toHaveLength(5);
+    ).toHaveLength(roleOrder.length);
+    expect(row!.findAll('[data-test="perm-check"]')).toHaveLength(roleOrder.length);
     expect(wrapper.text()).toContain("assignment or appointment");
     expect(wrapper.text()).toContain("Capability adds no LDAP security groups");
     expect(wrapper.text()).toContain("Discipline lead");

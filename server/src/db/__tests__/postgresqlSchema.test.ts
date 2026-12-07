@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPostgresqlFixture } from "../../__tests__/fixtures/postgresqlFixture.js";
 import * as schema from "../schema.js";
 
-const inductionKeys = [
+const explicitKeys = [
   [
     schema.inductionCategories,
     ["id"],
@@ -52,13 +52,18 @@ const inductionKeys = [
   [schema.inductionEmailPreferences, ["employeeId"], {}],
   [schema.inductionPushActivations, ["subscription_id"], {}],
   [schema.inductionPushReceipts, ["subscription_id", "activation_id", "induction_id"], {}],
+  [schema.graduateRars, ["rarId"], {}],
+  [schema.graduateReviews, ["rotationId", "authorId"], {}],
+  [schema.graduateRotations, ["id"], { id: "graduate_rotation_id" }],
+  [schema.graduateTemplates, ["id"], { id: "graduate_template_id" }],
+  [schema.graduates, ["id"], { id: "graduate_id" }],
 ] as const satisfies readonly (readonly [PgTable, readonly string[], Record<string, string>])[];
-const inductionTables = new Set<PgTable>(inductionKeys.map(([table]) => table));
+const explicitKeyTables = new Set<PgTable>(explicitKeys.map(([table]) => table));
 
 describe("PostgreSQL schema foundation", () => {
   it("defines every application table using the PostgreSQL dialect", () => {
     const tables = Object.values(schema).filter(isTable);
-    expect(tables).toHaveLength(76);
+    expect(tables).toHaveLength(81);
     expect(tables.map(getTableName)).toEqual(
       expect.arrayContaining([
         "capability_skill_categories",
@@ -69,7 +74,7 @@ describe("PostgreSQL schema foundation", () => {
         "push_deliveries",
         "offer_events",
         "offer_reads",
-        ...Array.from(inductionTables, getTableName),
+        ...Array.from(explicitKeyTables, getTableName),
       ])
     );
     for (const table of tables) expect(is(table, PgTable), getTableName(table)).toBe(true);
@@ -130,7 +135,7 @@ describe("PostgreSQL schema foundation", () => {
 
   it("retains unsigned ranges explicitly rather than narrowing numeric IDs to signed int32", () => {
     for (const table of Object.values(schema).filter(isTable)) {
-      if (inductionTables.has(table as PgTable)) continue;
+      if (explicitKeyTables.has(table as PgTable)) continue;
       const config = getTableConfig(table as PgTable);
       if (["push_subscriptions", "push_deliveries"].includes(config.name)) {
         expect(
@@ -157,9 +162,9 @@ describe("PostgreSQL schema foundation", () => {
     }
   });
 
-  it("uses explicit induction primary keys and bounds numeric keys locally or through foreign keys", () => {
+  it("uses explicit induction and graduate primary keys and bounds numeric keys locally or through foreign keys", () => {
     const dialect = new PgDialect();
-    for (const [table, primaryKey, ranges] of inductionKeys) {
+    for (const [table, primaryKey, ranges] of explicitKeys) {
       const config = getTableConfig(table);
       expect(
         [
@@ -190,7 +195,7 @@ describe("PostgreSQL schema foundation", () => {
             )!;
             expect(child.getSQLType(), `${config.name}.${name}`).toBe(parent.getSQLType());
             if (child.dataType !== "number") return [];
-            expect(key.onDelete).toBe("restrict");
+            expect(key.onDelete).toBe(table === schema.graduateRars ? "cascade" : "restrict");
             return [name];
           });
         })
@@ -253,6 +258,9 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)("native PostgreSQL migr
       "0000_baseline",
       "0001_offer_workflow",
       "0002_induction_management",
+      "0003_graduate_management",
+      "0004_graduate_rotation_placement",
+      "0005_graduate_department_templates",
     ]);
     expect(Object.keys(snapshot.tables)).toHaveLength(60);
     const tables = await pool.query(
@@ -275,7 +283,7 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)("native PostgreSQL migr
       "installation_control",
       "rars",
       "applicants",
-      ...Array.from(inductionTables, getTableName),
+      ...Array.from(explicitKeyTables, getTableName),
     ])
       expect((await pool.query(`select count(*)::int as n from "${table}"`)).rows[0].n).toBe(0);
     const ledger = "select * from drizzle.__drizzle_migrations order by id";
@@ -450,12 +458,12 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)("native PostgreSQL migr
       array(select a.attname::text from unnest(c.conkey) with ordinality k(num, ord) join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.num order by k.ord) as columns
       from pg_constraint c join pg_class t on t.oid = c.conrelid join pg_namespace ns on ns.oid = t.relnamespace
       where ns.nspname = 'public' and c.contype = 'p' and t.relname = any($1::name[])`,
-      [Array.from(inductionTables, getTableName)]
+      [Array.from(explicitKeyTables, getTableName)]
     );
     expect(
       Object.fromEntries(primaryKeys.rows.map(({ table, columns }) => [table, columns]))
     ).toEqual(
-      Object.fromEntries(inductionKeys.map(([table, columns]) => [getTableName(table), columns]))
+      Object.fromEntries(explicitKeys.map(([table, columns]) => [getTableName(table), columns]))
     );
     const collations = (
       await pool.query(

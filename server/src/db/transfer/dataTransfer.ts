@@ -27,6 +27,11 @@ import {
   emailOutbox,
   pushSubscriptions,
   pushDeliveries,
+  graduateRars,
+  graduateReviews,
+  graduateRotations,
+  graduateTemplates,
+  graduates,
   inductions,
   inductionCategories,
   inductionCategoryVersions,
@@ -223,6 +228,31 @@ type ExportReader = {
   read: (connection: ExportConnection) => Promise<Array<Record<string, unknown>>>;
 };
 const exportReaders: ExportReader[] = [
+  {
+    filename: "graduate_rars.csv",
+    columns: Object.keys(getTableColumns(graduateRars)),
+    read: (connection) => connection.select().from(graduateRars),
+  },
+  {
+    filename: "graduate_reviews.csv",
+    columns: Object.keys(getTableColumns(graduateReviews)),
+    read: (connection) => connection.select().from(graduateReviews),
+  },
+  {
+    filename: "graduate_rotations.csv",
+    columns: Object.keys(getTableColumns(graduateRotations)),
+    read: (connection) => connection.select().from(graduateRotations),
+  },
+  {
+    filename: "graduate_templates.csv",
+    columns: Object.keys(getTableColumns(graduateTemplates)),
+    read: (connection) => connection.select().from(graduateTemplates),
+  },
+  {
+    filename: "graduates.csv",
+    columns: Object.keys(getTableColumns(graduates)),
+    read: (connection) => connection.select().from(graduates),
+  },
   {
     filename: "induction_members.csv",
     columns: Object.keys(getTableColumns(inductions)),

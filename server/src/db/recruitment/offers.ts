@@ -1,10 +1,12 @@
 import { and, asc, eq, sql } from "drizzle-orm";
+import { createGraduateFromAcceptedOffer } from "../graduates/intake.js";
 import { createFromAcceptedOffer } from "../induction/intake.js";
 import {
   HIRED_STATE,
   OFFER_STATE,
   REJECTED_OFFER_STATE,
   canRecordOfferOutcome,
+  isCalendarDate,
   type SecurityRole,
   type OfferDetails,
   type OfferEventInput,
@@ -88,7 +90,7 @@ export function createOfferStore(database = productionDb): OfferStore {
           .where(and(eq(rarApplicants.id, id), operationalApplicationPredicate()));
         if (!identity) throw new CapabilityError(404, "offer_not_found", "Offer not found.");
         const [rar] = await tx
-          .select({ id: rars.id })
+          .select({ id: rars.id, orgUnitId: rars.orgUnitId })
           .from(rars)
           .where(and(eq(rars.id, identity.rarId), operationalRarPredicate()))
           .for("update");
@@ -114,6 +116,20 @@ export function createOfferStore(database = productionDb): OfferStore {
             "Only recruiters can record candidate responses. Managers can discuss terms."
           );
         }
+        if (input.kind === "accepted") {
+          if (!isCalendarDate(input.plannedEmploymentStartDate))
+            throw new CapabilityError(
+              400,
+              "invalid_employment_start_date",
+              "Enter a valid employment start date (YYYY-MM-DD)."
+            );
+        } else if (Object.hasOwn(input, "plannedEmploymentStartDate")) {
+          throw new CapabilityError(
+            400,
+            "unexpected_employment_start_date",
+            "Employment start date is only allowed for acceptance."
+          );
+        }
         const [retry] = await tx
           .select()
           .from(offerEvents)
@@ -125,7 +141,27 @@ export function createOfferStore(database = productionDb): OfferStore {
             )
           );
         if (retry) {
-          if (retry.kind !== input.kind || retry.body !== input.body)
+          let matches = retry.kind === input.kind && retry.body === input.body;
+          if (matches && input.kind === "accepted") {
+            // A run's employment date can be edited independently after acceptance.
+            const [original] = await tx
+              .select({
+                date: sql<string | null>`${auditEvents.details}->>'plannedEmploymentStartDate'`,
+              })
+              .from(auditEvents)
+              .where(
+                and(
+                  eq(auditEvents.entityType, "rar_applicant"),
+                  eq(auditEvents.entityId, id),
+                  eq(auditEvents.action, "workflow_state_changed"),
+                  sql`${auditEvents.details}->>'source' = 'offer'`,
+                  sql`${auditEvents.details}->>'kind' = 'accepted'`,
+                  sql`${auditEvents.details}->>'offerEventId' = ${String(retry.id)}`
+                )
+              );
+            matches = original?.date === input.plannedEmploymentStartDate;
+          }
+          if (!matches)
             throw new CapabilityError(
               409,
               "offer_retry_conflict",
@@ -166,14 +202,20 @@ export function createOfferStore(database = productionDb): OfferStore {
             .update(rarApplicants)
             .set({ workflowStateId: target.id })
             .where(eq(rarApplicants.id, id));
-        await tx.insert(offerEvents).values({
-          rarApplicantId: id,
-          employeeId: actor,
-          kind: input.kind,
-          body: input.body,
-          requestId: input.requestId,
-        });
-        if (input.kind === "accepted") await createFromAcceptedOffer(tx, id, actor, username);
+        const [event] = await tx
+          .insert(offerEvents)
+          .values({
+            rarApplicantId: id,
+            employeeId: actor,
+            kind: input.kind,
+            body: input.body,
+            requestId: input.requestId,
+          })
+          .returning({ id: offerEvents.id });
+        if (input.kind === "accepted") {
+          await createFromAcceptedOffer(tx, id, actor, username, input.plannedEmploymentStartDate);
+          await createGraduateFromAcceptedOffer(tx, rar, id, actor, username);
+        }
         await tx.insert(auditEvents).values({
           entityType: "rar_applicant",
           entityId: id,
@@ -185,6 +227,12 @@ export function createOfferStore(database = productionDb): OfferStore {
             after: { workflowState: target.name },
             source: "offer",
             kind: input.kind,
+            ...(input.kind === "accepted"
+              ? {
+                  offerEventId: event.id,
+                  plannedEmploymentStartDate: input.plannedEmploymentStartDate,
+                }
+              : {}),
           },
         });
       });

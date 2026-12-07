@@ -22,6 +22,27 @@
       "when": 1796352375450,
       "tag": "0002_induction_management",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796528286843,
+      "tag": "0003_graduate_management",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796596101166,
+      "tag": "0004_graduate_rotation_placement",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796604136124,
+      "tag": "0005_graduate_department_templates",
+      "breakpoints": true
     }
   ]
 }

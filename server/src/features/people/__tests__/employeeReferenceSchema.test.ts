@@ -27,7 +27,7 @@ describe("durable employee references across the complete schema", () => {
     const references = tables
       .flatMap((table) => getTableConfig(table).foreignKeys.map((key) => key.reference()))
       .filter((reference) => getTableName(reference.foreignTable) === "employees");
-    expect(references).toHaveLength(75);
+    expect(references).toHaveLength(82);
     for (const [table, column] of [
       [schema.capabilitySkillCategories, "createdByEmployeeId"],
       [schema.capabilitySkillItems, "createdByEmployeeId"],
@@ -47,6 +47,13 @@ describe("durable employee references across the complete schema", () => {
       [schema.inductionTasks, "changedByEmployeeId"],
       [schema.inductionNotes, "employeeId"],
       [schema.inductionEmailPreferences, "employeeId"],
+      [schema.graduates, "sourceEmployeeId"],
+      [schema.graduates, "workforceEmployeeId"],
+      [schema.graduates, "createdByEmployeeId"],
+      [schema.graduates, "finalManagerId"],
+      [schema.graduateRotations, "leadId"],
+      [schema.graduateReviews, "authorId"],
+      [schema.graduateReviews, "subjectId"],
     ] as const)
       expect(
         getTableConfig(table).foreignKeys.some(

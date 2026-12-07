@@ -17,7 +17,6 @@ import type {
   LocationHoursInput,
   PanelRequirementInput,
   Permission,
-  RarInput,
   RarStatusStage,
   RoomInput,
   SecurityRole,
@@ -59,11 +58,13 @@ import { organisationRoutes } from "../features/organisation/organisationRoutes.
 import { createTeamStore, type TeamStore } from "../db/organisation/teams.js";
 import { teamRoutes } from "../features/organisation/teamRoutes.js";
 import { withOperationalScope } from "../db/scope/operationalScope.js";
+import { createGraduateStore, type GraduateStore } from "../db/graduates/store.js";
+import { graduateRoutes } from "../features/graduates/routes.js";
 import { createInductionStore, type InductionStore } from "../db/induction/store.js";
 import { inductionRoutes } from "../features/induction/routes.js";
 import { inductionAdminRoutes } from "../features/induction/adminRoutes.js";
 import { createRarStore, type RarStore } from "../db/recruitment/rars.js";
-import { normalizeRequisitionReference } from "../features/recruitment/requisitionIdentity.js";
+import { validateRarInput } from "../features/recruitment/rarInput.js";
 import {
   createAdminStore,
   createCapabilityBenchmarkStore,
@@ -202,6 +203,7 @@ export type AppOptions = {
   authenticate?: RequestHandler;
   sessionStore?: session.Store;
   inductionStore?: InductionStore;
+  graduateStore?: GraduateStore;
   authenticationLimits?: AuthenticationLimits;
   databaseCheck?: () => Promise<boolean>;
   organisationStore?: Partial<OrganisationStore> &
@@ -722,6 +724,15 @@ export function createApp(options: AppOptions = {}) {
     })
   );
 
+  app.use(
+    "/api/graduates",
+    requireAuthentication,
+    graduateRoutes(
+      options.graduateStore ?? createGraduateStore(),
+      adminUser,
+      requirePermissions("manage:graduates")
+    )
+  );
   const inductionStore = options.inductionStore ?? createInductionStore();
   app.use(
     "/api/induction",
@@ -2620,7 +2631,7 @@ export function createApp(options: AppOptions = {}) {
         if (!input) {
           response.status(400).json({
             error:
-              "A valid security role (user, recruiter, induction, manager, or admin) is required.",
+              "A valid security role (user, graduate, recruiter, induction, manager, or admin) is required.",
           });
           return;
         }
@@ -3857,6 +3868,7 @@ export function createApp(options: AppOptions = {}) {
       // evidence. Handle them before service errors and never log the object.
       const parserType =
         error && typeof error === "object" && "type" in error ? error.type : undefined;
+      const graduateRequest = /^\/api\/graduates(?:\/|$)/i.test(request.path);
       const capabilityRequest =
         request.path === "/api/capability" ||
         request.path.startsWith("/api/capability/") ||
@@ -3895,6 +3907,15 @@ export function createApp(options: AppOptions = {}) {
       }
       if (error instanceof CapabilityError) {
         response.status(error.status).json({ error: error.message, code: error.code });
+        return;
+      }
+      if (graduateRequest) {
+        // SQL driver errors can contain private comments as bound values.
+        console.error("Graduate request failed");
+        response.status(500).json({
+          error: "Unable to complete the graduate request.",
+          code: "graduate_unavailable",
+        });
         return;
       }
       if (capabilityRequest) {
@@ -3940,71 +3961,6 @@ function parseId(value: string | string[]): number | undefined {
   if (Array.isArray(value)) return undefined;
   const id = Number(value);
   return Number.isSafeInteger(id) && id > 0 ? id : undefined;
-}
-
-function validateRarInput(value: unknown, requireOwnership = false): RarInput | undefined {
-  if (!value || typeof value !== "object") return;
-  const input = value as Record<string, unknown>;
-  if (
-    (requireOwnership &&
-      (!Number.isSafeInteger(input.orgUnitId) ||
-        !Number.isSafeInteger(input.hiringManagerEmployeeId) ||
-        !Array.isArray(input.recruiterEmployeeIds) ||
-        input.recruiterEmployeeIds.length === 0)) ||
-    (input.orgUnitId !== undefined &&
-      (!Number.isSafeInteger(input.orgUnitId) || (input.orgUnitId as number) < 1)) ||
-    (input.hiringManagerEmployeeId !== undefined &&
-      input.hiringManagerEmployeeId !== null &&
-      (!Number.isSafeInteger(input.hiringManagerEmployeeId) ||
-        (input.hiringManagerEmployeeId as number) < 1)) ||
-    (input.recruiterEmployeeIds !== undefined &&
-      (!Array.isArray(input.recruiterEmployeeIds) ||
-        input.recruiterEmployeeIds.length > 100 ||
-        input.recruiterEmployeeIds.some((id) => !Number.isSafeInteger(id) || id < 1) ||
-        new Set(input.recruiterEmployeeIds).size !== input.recruiterEmployeeIds.length)) ||
-    typeof input.link !== "string" ||
-    input.link.length < 1 ||
-    input.link.length > 500 ||
-    (input.req !== undefined &&
-      input.req !== null &&
-      (typeof input.req !== "string" || input.req.length > 100)) ||
-    (input.why !== undefined &&
-      input.why !== null &&
-      (typeof input.why !== "string" || input.why.length > 1000)) ||
-    (input.notes !== undefined &&
-      input.notes !== null &&
-      (typeof input.notes !== "string" || input.notes.length > 2000)) ||
-    !Number.isSafeInteger(input.roleId) ||
-    (input.roleId as number) < 1 ||
-    !Number.isSafeInteger(input.quantity) ||
-    (input.quantity as number) < 1 ||
-    (input.quantity as number) > 99 ||
-    !Number.isSafeInteger(input.locationId) ||
-    (input.locationId as number) < 1 ||
-    !Number.isSafeInteger(input.statusId) ||
-    (input.statusId as number) < 1
-  )
-    return;
-  const req = normalizeRequisitionReference(input.req as string | null | undefined);
-  if (req && req.length > 100) return;
-  return {
-    ...(input.orgUnitId !== undefined ? { orgUnitId: input.orgUnitId as number } : {}),
-    ...(input.hiringManagerEmployeeId !== undefined
-      ? { hiringManagerEmployeeId: input.hiringManagerEmployeeId as number | null }
-      : {}),
-    ...(input.recruiterEmployeeIds !== undefined
-      ? { recruiterEmployeeIds: input.recruiterEmployeeIds as number[] }
-      : {}),
-    link: input.link,
-    req,
-    roleId: input.roleId as number,
-    quantity: input.quantity as number,
-    locationId: input.locationId as number,
-    statusId: input.statusId as number,
-    why: typeof input.why === "string" && input.why.trim().length > 0 ? input.why.trim() : null,
-    notes:
-      typeof input.notes === "string" && input.notes.trim().length > 0 ? input.notes.trim() : null,
-  };
 }
 
 function validateLocationHours(value: unknown): LocationHoursInput | undefined {

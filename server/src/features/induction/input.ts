@@ -1,4 +1,4 @@
-import { INDUCTION_PHASES } from "@nlistly/shared";
+import { INDUCTION_PHASES, isCalendarDate } from "@nlistly/shared";
 import { fail } from "../../db/induction/common.js";
 const invalid = () => fail(400, "induction_invalid_input", "Invalid induction input.");
 type Parser<T> = (value: unknown) => T;
@@ -42,12 +42,7 @@ export const choice =
     typeof v === "string" && choices.includes(v) ? v : invalid();
 export const phase = choice(INDUCTION_PHASES);
 export const lifecycle = choice(["open", "completed", "cancelled"]);
-export const date = nullable((v: unknown) => {
-  if (typeof v !== "string" || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v) || v.startsWith("0000"))
-    return invalid();
-  const d = new Date(`${v}T00:00:00.000Z`);
-  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v ? invalid() : v;
-});
+export const date = nullable((v: unknown) => (isCalendarDate(v) ? v : invalid()));
 export const instant = nullable((v: unknown) =>
   typeof v === "string" &&
   v.length === 24 &&

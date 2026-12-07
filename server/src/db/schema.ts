@@ -1732,3 +1732,4 @@ export const generalSettings = pgTable(
   },
   () => [check("general_settings_unsigned", sql`"version" between 0 and 4294967295`)]
 );
+export * from "./graduateSchema.js";

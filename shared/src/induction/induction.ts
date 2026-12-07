@@ -23,6 +23,7 @@ export type InductionSource =
   | {
       kind: "recruitment";
       applicationId: number;
+      rarLink?: string | null;
       recruitmentHref: string | null;
       applicantProfileId?: number;
     }

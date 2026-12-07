@@ -148,9 +148,9 @@
       <v-card variant="outlined">
         <v-card-text class="role-intro">
           <p>
-            Each employee has at most one security role. Recruiter and Induction coordinator are
-            separate roles with different rights. Rights are fixed by the application;
-            administrators assign roles in the Employee access tab.
+            Each employee has at most one security role. Recruiter, Induction coordinator and
+            Graduate coordinator are separate roles with different rights. Rights are fixed by the
+            application; administrators assign roles in the Employee access tab.
           </p>
           <p class="mt-3">
             Capability adds no LDAP security groups. All app roles can access the workspace; this
@@ -289,6 +289,11 @@
               <strong>Induction coordinator:</strong>
               induction access is limited to explicitly granted departments. Their own department
               and reporting line do not grant induction access.
+            </li>
+            <li>
+              <strong>Graduate coordinator:</strong>
+              graduate programme access is organisation-wide. Department grants do not add People,
+              Recruitment or Induction management rights.
             </li>
             <li>
               <strong>Recruiter:</strong>
@@ -701,6 +706,7 @@ const roles = [...roleOrder];
 const roleLabels: Record<SecurityRole, string> = {
   user: "User",
   induction: "Induction coordinator",
+  graduate: "Graduate coordinator",
   recruiter: "Recruiter",
   manager: "Manager",
   admin: "Admin",
@@ -709,6 +715,7 @@ const roleLabels: Record<SecurityRole, string> = {
 const roleIcons: Record<SecurityRole, string> = {
   user: "mdi-account-outline",
   induction: "mdi-clipboard-check-outline",
+  graduate: "mdi-school-outline",
   recruiter: "mdi-account-search-outline",
   manager: "mdi-account-group-outline",
   admin: "mdi-shield-account-outline",
@@ -729,6 +736,7 @@ const permissions: Permission[] = [
   "manage:applicants",
   "manage:interviews",
   "manage:induction",
+  "manage:graduates",
   "manage:people",
   "manage:question-bank",
   "manage:review-decisions",
@@ -753,6 +761,7 @@ const permissionLabels: Record<Permission, string> = {
   "manage:applicants": "Manage applicants and applications",
   "manage:interviews": "Schedule and edit interviews",
   "manage:induction": "Manage inductions within scope",
+  "manage:graduates": "Manage graduates across the organisation",
   "manage:people": "Manage employees",
   "manage:question-bank": "Manage the question bank",
   "manage:review-decisions": "Review interview decisions",

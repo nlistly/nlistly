@@ -9,6 +9,7 @@
         <ul v-if="items.length > 0" class="ma-0 pl-5 text-body-medium text-medium-emphasis">
           <li v-for="item in items" :key="item">{{ item }}</li>
         </ul>
+        <slot />
         <v-alert
           v-if="error"
           type="error"

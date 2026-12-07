@@ -15,7 +15,9 @@
       {{
         item.source.kind === "manual"
           ? "Manual enrolment"
-          : `Application #${item.source.applicationId}`
+          : item.source.rarLink?.trim()
+            ? item.source.rarLink
+            : "Recruitment"
       }}
     </template>
     <template #[`item.cohort.name`]="{ item }">

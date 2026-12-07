@@ -159,7 +159,7 @@ export type EmployeeStore = {
   ) => Promise<unknown | undefined>;
 };
 
-async function recordTeamChange(
+export async function recordTeamChange(
   db: Database | Transaction,
   employeeId: number,
   teamId: number | null

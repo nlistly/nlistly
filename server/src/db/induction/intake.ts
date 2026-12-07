@@ -90,6 +90,19 @@ export async function manual(
     .from(s.employees)
     .where(and(eq(s.employees.id, input.employeeId), inductionEmployeePredicate(op)));
   if (!employee) fail(404, "induction_employee_not_found");
+  const run = await createManualStarter(tx, username, op.employeeId, employee, input);
+  return detail(tx, op, run.id);
+}
+
+/** Ordinary new-starter intake after the calling workflow has authorised its
+ * specific active employee. Does not confer an induction read or edit grant. */
+export async function createManualStarter(
+  tx: Tx,
+  username: string,
+  actorId: number,
+  employee: Pick<typeof s.employees.$inferSelect, "id" | "orgUnitId" | "roleId" | "teamId">,
+  input: Pick<InductionManualInput, "cohortId" | "plannedEmploymentStartDate">
+) {
   await cohortRow(tx, input.cohortId);
   await rejectOtherOpen(tx, employee.id);
   const { id, orgUnitId, roleId, teamId } = employee;
@@ -100,15 +113,16 @@ export async function manual(
     teamId,
     cohortId: input.cohortId,
     plannedEmploymentStartDate: input.plannedEmploymentStartDate ?? null,
-    createdByEmployeeId: op.employeeId,
+    createdByEmployeeId: actorId,
   });
-  return detail(tx, op, run!.id);
+  return run!;
 }
 export async function createFromAcceptedOffer(
   tx: Tx,
   applicationId: number,
   actorId: number,
-  username: string
+  username: string,
+  plannedEmploymentStartDate: string
 ) {
   const [row] = await tx
     .select({
@@ -122,6 +136,7 @@ export async function createFromAcceptedOffer(
   await create(tx, username, {
     ...row,
     sourceApplicationId: applicationId,
+    plannedEmploymentStartDate,
     createdByEmployeeId: actorId,
   });
 }
