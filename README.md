@@ -2,7 +2,9 @@
 
 Nlistly is an open-source, self-hosted workforce app for organisations that hire people, bring them into teams and help them grow into new roles.
 
-When a recruiter marks an offer as accepted, Nlistly creates an induction record with the new hire’s planned start date. If it’s a graduate position, the hire also appears in graduate intake, where the programme coordinator can plan rotations with host teams. As employees look towards their next role, they can see which qualification it requires, choose skills to practise and track their development actions. When they’re ready, they can assess themselves against the published criteria and earn the qualification through a formal review.
+Recruiters can screen candidates on the applicant board, check panel and room availability, and ask Nlistly to suggest a panel and interview time. The shared question bank matches questions to the role and interview type, so panellists know what to ask and how much each answer counts towards the score.
+
+When a recruiter marks an offer as accepted, Nlistly creates an induction record with the new hire’s planned start date. Graduate hires also appear in graduate intake, where coordinators can plan rotations with host teams. As employees look towards their next role, they can see which qualification it requires, choose skills to practise and track their development actions. When they’re ready, they can assess themselves against the published criteria and earn the qualification through a formal review.
 
 [Take the product tour](https://nlistly.com/) · [Browse the user guides](https://docs.nlistly.com/guides/) · [MIT licence](LICENSE)
 
@@ -14,7 +16,7 @@ When a recruiter marks an offer as accepted, Nlistly creates an induction record
 - **Discipline leads** define what it takes to earn a qualification. Employees and reviewers use those same criteria during an assessment.
 - **Employees** can record their skills, choose a career target and track development actions. They can also share interest in an internal role privately with their department’s mobility coordinators.
 
-Teams with existing records can import Workday requisitions from CSV and bring in historical competency assessments from workbooks.
+Teams with existing records can import requisitions from other systems via CSV and bring in historical competency assessments from workbooks.
 
 ## Deploy
 
