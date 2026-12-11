@@ -199,6 +199,42 @@ export function memorySql(
         utcMillis(read(pgDateAdd[1]!)) + Number(read(pgDateAdd[2]!)) * 60_000 >
         utcMillis(read(pgDateAdd[3]!))
       );
+    const containment = /^(`employees`\.`specialistAssignments`) @> (__param_\d+__)::jsonb$/.exec(
+      text
+    );
+    if (containment) {
+      const encoded = read(containment[2]!);
+      if (typeof encoded !== "string") throw new Error("Specialist filter must be serialized JSON");
+      const filters: unknown = JSON.parse(encoded);
+      if (
+        !Array.isArray(filters) ||
+        filters.length !== 1 ||
+        !filters[0] ||
+        typeof filters[0] !== "object"
+      )
+        throw new Error("Unexpected specialist assignment filter");
+      const filter = filters[0] as Record<string, unknown>;
+      const columns = Object.keys(filter);
+      if (
+        columns.length !== 1 ||
+        !(
+          typeof filter.role === "string" ||
+          (Array.isArray(filter.departmentIds) &&
+            filter.departmentIds.length === 1 &&
+            Number.isSafeInteger(filter.departmentIds[0]))
+        )
+      )
+        throw new Error("Unexpected specialist assignment filter");
+      const assignments = read(containment[1]!);
+      if (assignments === undefined) return false; // Synthetic legacy rows omit the empty default.
+      if (!Array.isArray(assignments)) throw new Error("Invalid specialist assignment fixture");
+      return assignments.some((assignment: Record<string, unknown>) =>
+        typeof filter.role === "string"
+          ? assignment.role === filter.role
+          : Array.isArray(assignment.departmentIds) &&
+            assignment.departmentIds.includes((filter.departmentIds as number[])[0])
+      );
+    }
     const comparison = /^(.+?)\s*(<>|>=|<=|=|>|<)\s*(.+)$/.exec(text);
     if (comparison) {
       let a = read(comparison[1]!),

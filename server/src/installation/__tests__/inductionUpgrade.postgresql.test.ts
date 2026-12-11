@@ -33,11 +33,13 @@ async function tableNames(pool: Pool) {
   return result.rows.map((row) => row.tablename);
 }
 async function snapshotRows(pool: Pool, names: string[]) {
-  const snapshot: Record<string, unknown[]> = {};
+  const snapshot: Record<string, Record<string, unknown>[]> = {};
   for (const name of names) {
     if (!/^[a-z_]+$/.test(name)) throw new Error("Unexpected fixture table identifier");
     snapshot[name] = (
-      await pool.query(`SELECT to_jsonb(t) AS row FROM "${name}" t ORDER BY to_jsonb(t)::text`)
+      await pool.query<{ row: Record<string, unknown> }>(
+        `SELECT to_jsonb(t) AS row FROM "${name}" t ORDER BY to_jsonb(t)::text`
+      )
     ).rows.map((row) => row.row);
   }
   return snapshot;
@@ -112,9 +114,19 @@ describe.skipIf(!explicit)("induction upgrade through the classified installatio
         expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: "" });
         expect(result.stdout).toContain("Database migrations are current.");
         expect(await createInstallationStore(fixture.pool).status()).toEqual({ state: "ready" });
-        expect(await snapshotRows(fixture.pool, names)).toEqual(rows);
+        expect(await snapshotRows(fixture.pool, names)).toEqual({
+          ...rows,
+          employees: rows.employees.map((employee) => ({ ...employee, specialistAssignments: [] })),
+        });
+        const accessCompatibility = JSON.parse(
+          await readFile(join(assets, "access-schema-compatibility.json"), "utf8")
+        ) as { migrations: Array<{ after: Awaited<ReturnType<typeof metadata>> }> };
+        const accessDelta = accessCompatibility.migrations[0]!.after;
         expect(retainedMetadata(await metadata(fixture.pool), names)).toEqual(
-          retainedMetadata(beforeMetadata, names)
+          retainedMetadata(
+            beforeMetadata.map((group, index) => [...group, ...accessDelta[index]!]),
+            names
+          )
         );
         const installed = (
           await fixture.pool.query("SELECT * FROM __drizzle_migrations ORDER BY id")
@@ -173,6 +185,7 @@ describe.skipIf(!explicit)("induction upgrade through the classified installatio
       expect(await store.status()).toEqual({ state: "ready" });
       const names = await tableNames(fixture.pool);
       const before = await snapshotRows(fixture.pool, names);
+      expect(before.capability_mobility_coordinator_departments).toEqual([]);
       const ledger = (await fixture.pool.query("SELECT * FROM __drizzle_migrations ORDER BY id"))
         .rows;
       await store.upgradeExisting();

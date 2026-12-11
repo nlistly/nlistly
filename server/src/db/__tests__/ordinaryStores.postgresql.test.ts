@@ -64,7 +64,7 @@ describe("ordinary stores PostgreSQL persistence", () => {
       if (root === "organisation_control") return [[1]];
       if (root === "employees")
         return text.includes("order by")
-          ? [[7, "synthetic-admin", "admin", false, null, 1]]
+          ? [[7, "synthetic-admin", "admin", "[]", false, null, 1]]
           : [["admin", false]];
       if (root === "org_units") return [[1, "Synthetic", null]];
       if (root === "employee_org_scope_grants" || root === "interview_question_roles") return [];
@@ -105,7 +105,7 @@ describe("ordinary stores PostgreSQL persistence", () => {
         if (root === "organisation_control") return [[1]];
         if (root === "employees")
           return text.includes("order by")
-            ? [[7, "synthetic-admin", "admin", false, null, 1]]
+            ? [[7, "synthetic-admin", "admin", "[]", false, null, 1]]
             : [["admin", false]];
         if (root === "org_units") return [[1, "Synthetic", null]];
         if (root === "employee_org_scope_grants") return [];
@@ -135,7 +135,7 @@ describe("ordinary stores PostgreSQL persistence", () => {
         if (root === "organisation_control") return [[1]];
         if (root === "employees")
           return text.includes("order by")
-            ? [[7, "synthetic-admin", "admin", false, null, 1]]
+            ? [[7, "synthetic-admin", "admin", "[]", false, null, 1]]
             : [["admin", false]];
         if (root === "org_units") return [[1, "Synthetic", null]];
         if (root === "employee_org_scope_grants") return [];

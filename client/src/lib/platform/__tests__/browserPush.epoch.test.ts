@@ -4,7 +4,7 @@ import { createContext, Script } from "node:vm";
 import ts from "typescript";
 import * as vue from "vue";
 import { describe, expect, it, vi } from "vitest";
-import type { PushEventType } from "@nlistly/shared";
+import { hasAccessPermission, isSecurityRole, type PushEventType } from "@nlistly/shared";
 import type { CurrentUser } from "@/composables/platform/useCurrentUser";
 
 const allEvents: PushEventType[] = [
@@ -194,7 +194,7 @@ function document(f: ReturnType<typeof fixture>) {
     const require = (path: string): unknown => {
       if (path === "vue") return vue;
       if (path === "@nlistly/shared")
-        return { ...(load("shared") as object), hasPermission: (role: unknown) => !!role };
+        return { ...(load("shared") as object), hasAccessPermission, isSecurityRole };
       if (path === "./useCurrentUser") return load("current");
       if (path === "../transfer/useHistoricalImportAccess")
         return { useHistoricalImportAccess: () => ({ reset() {} }) };

@@ -101,7 +101,7 @@ describe("Workspace read surfaces - routing dependencies, not milestone I", () =
     expect(wrapper.get("table").text()).toContain("Engineer");
     wrapper.unmount();
   });
-  it("reads only teams with direct reports and their public coverage without private drill-down", async () => {
+  it("reads only authorised teams and their public coverage without private drill-down", async () => {
     const { wrapper, fetchMock } = await mountPage(Teams, {
       path: "/capability/teams/7",
       routes: [{ path: "/capability/teams/:teamId", component: Teams }],
@@ -110,17 +110,21 @@ describe("Workspace read surfaces - routing dependencies, not milestone I", () =
         response(url.endsWith("/teams") ? [{ id: 7, name: "Product" }] : teamSnapshot),
     });
     expect(wrapper.text()).toContain("Product");
-    expect(wrapper.text()).toContain("Exact required qualification recognised: 4");
+    expect(
+      wrapper.get('[aria-label="Exact required qualification recognised: 4"]').get("strong").text()
+    ).toBe("4");
     expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
       "/api/capability/teams",
       "/api/capability/teams/7",
     ]);
     wrapper.unmount();
   });
-  it("denies team and inbox routes without reporting-line or coordinator scope and without a broader fetch", async () => {
+  it("denies team and inbox routes without team or coordinator scope and without a broader fetch", async () => {
     for (const component of [Teams, MobilityInbox]) {
       const { wrapper, fetchMock } = await mountPage(component, { path: "/capability/teams/7" });
-      expect(wrapper.text()).toContain(component === Teams ? "direct report" : "appointment");
+      expect(wrapper.text()).toContain(
+        component === Teams ? "reporting or department scope" : "appointment"
+      );
       expect(fetchMock).not.toHaveBeenCalled();
       wrapper.unmount();
     }

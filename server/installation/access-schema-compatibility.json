@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "migrations": [
+    {
+      "when": 1796707766360,
+      "hash": "f2a2c3ffcf1ee05e6764fa8b489e37e78c3ea4bd5ecd33855b19881f38626fd1",
+      "before": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
+      "after": [
+        [],
+        [
+          {
+            "TABLE_NAME": "employees",
+            "COLUMN_NAME": "specialistAssignments",
+            "position": 17,
+            "type": "jsonb",
+            "notNull": true,
+            "default": "'[]'::jsonb",
+            "identity": "",
+            "generated": "",
+            "collation": null
+          }
+        ],
+        [],
+        [
+          {
+            "TABLE_NAME": "employees",
+            "CONSTRAINT_NAME": "employees_specialistAssignments_not_null",
+            "type": "n",
+            "definition": "NOT NULL \"specialistAssignments\"",
+            "validated": true,
+            "enforced": true,
+            "deferrable": false,
+            "deferred": false
+          }
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ]
+    }
+  ]
+}

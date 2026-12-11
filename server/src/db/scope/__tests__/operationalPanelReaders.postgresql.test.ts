@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
+import { OFFER_STATE, type SpecialistAssignment } from "@nlistly/shared";
 import { connectPostgres } from "../../../__tests__/fixtures/postgresFixture.js";
 import { eq } from "drizzle-orm";
 import { createApp } from "../../../http/app.js";
@@ -256,6 +257,263 @@ describe.skipIf(!explicit)("operational panel readers through mounted HTTP and P
     }
     return result;
   }
+
+  it("rejects an unconditional or stale base-only promotion after another administrator revokes access", async () => {
+    await staff("base-cas-admin", { securityRole: "admin" });
+    await staff("base-cas-revoker", { securityRole: "admin" });
+    const actor = await staff("base-cas-target", { securityRole: "manager" });
+    const admin = await login("base-cas-admin");
+    const revoker = await login("base-cas-revoker");
+    const accessPath = `/api/employees/${actor}/security-role`;
+    const expected = { securityRole: "manager", specialistAssignments: [] };
+    await revoker
+      .patch(accessPath)
+      .send({ securityRole: null, specialistAssignments: [], expected })
+      .expect(200);
+    const revoked = await snapshot();
+    const unconditional = await admin.patch(accessPath).send({ securityRole: "admin" });
+    const stale = await admin.patch(accessPath).send({ securityRole: "admin", expected });
+    expect({
+      unconditional: unconditional.status,
+      stale: stale.status,
+      code: stale.body.code,
+      unchanged: JSON.stringify(await snapshot()) === JSON.stringify(revoked),
+    }).toEqual({
+      unconditional: 400,
+      stale: 409,
+      code: "security_access_conflict",
+      unchanged: true,
+    });
+  });
+
+  it("stops a retained recruiter appointment granting out-of-department RAR access after narrowing", async () => {
+    const old = await hiddenRar("FORMER_RECRUITER_APPOINTMENT");
+    const current = await hiddenRar("CURRENT_RECRUITER_DEPARTMENT");
+    const report = await hiddenRar("INDEPENDENT_REPORTING_SCOPE");
+    const empty = await rar(old.unit, "FORMER_RECRUITER_EMPTY");
+    const legacy: SpecialistAssignment = { role: "recruiter", scope: "legacy", departmentIds: [] };
+    const actor = await staff("narrowed-recruiter", {
+      securityRole: "user",
+      specialistAssignments: [legacy],
+    });
+    const manager = await staff("narrowed-base-manager", { securityRole: "manager" });
+    const reader = await login("narrowed-recruiter");
+    const managerReader = await login("narrowed-base-manager");
+    await staff("narrowed-recruiter-admin", { securityRole: "admin" });
+    const admin = await login("narrowed-recruiter-admin");
+    const reportOwner = await staff("narrowed-manager-report", { lineManagerId: manager });
+    await f.database
+      .update(s.rars)
+      .set({ hiringManagerEmployeeId: reportOwner })
+      .where(eq(s.rars.id, report.rar));
+    const appointments = [
+      { rarId: old.rar, employeeId: actor },
+      { rarId: empty, employeeId: actor },
+      { rarId: old.rar, employeeId: manager },
+    ];
+    await f.database.insert(s.rarRecruiters).values(appointments);
+    const { application } = await candidate(old.rar);
+    const [offerState] = await f.database
+      .select()
+      .from(s.workflowStates)
+      .where(eq(s.workflowStates.name, OFFER_STATE));
+    await f.database
+      .update(s.rarApplicants)
+      .set({ workflowStateId: offerState!.id })
+      .where(eq(s.rarApplicants.id, application));
+    const listIds = async (agent: typeof reader) =>
+      ((await agent.get("/api/rars").expect(200)).body as Array<{ id: number }>).map(
+        ({ id }) => id
+      );
+    expect(await listIds(reader)).toEqual(expect.arrayContaining([old.rar, empty]));
+    expect(await listIds(managerReader)).toEqual(expect.arrayContaining([old.rar, report.rar]));
+    await reader.get(`/api/applicants/${application}`).expect(200);
+    await reader.get(`/api/applicants/${application}/offer`).expect(200);
+    await reader.get(`/api/organisation/options?rarId=${old.rar}`).expect(200);
+    const specialistAssignments = [
+      { role: "recruiter", scope: "departments", departmentIds: [current.unit] },
+    ];
+    for (const [employeeId, securityRole, incumbent] of [
+      [actor, "user", [legacy]],
+      [manager, "manager", []],
+    ] as const) {
+      await admin
+        .patch(`/api/employees/${employeeId}/security-role`)
+        .send({
+          securityRole,
+          specialistAssignments,
+          expected: { securityRole, specialistAssignments: incumbent },
+        })
+        .expect(200);
+    }
+    const before = await snapshot();
+    const scoped = await listIds(reader);
+    const managed = await listIds(managerReader);
+    const applicant = await reader.get(`/api/applicants/${application}`);
+    const offer = await reader.get(`/api/applicants/${application}/offer`);
+    const picker = await reader.get(`/api/organisation/options?rarId=${old.rar}`);
+    const removal = await reader.delete(`/api/rars/${empty}`);
+    expect({
+      scoped,
+      managed: managed.sort((a, b) => a - b),
+      applicant: applicant.status,
+      offer: offer.status,
+      picker: picker.status,
+      removal: removal.status,
+      unchanged: JSON.stringify(await snapshot()) === JSON.stringify(before),
+    }).toEqual({
+      scoped: [current.rar],
+      managed: [current.rar, report.rar].sort((a, b) => a - b),
+      applicant: 404,
+      offer: 404,
+      picker: 404,
+      removal: 404,
+      unchanged: true,
+    });
+  });
+
+  it("keeps recruitment and graduate assignment scopes independent on mounted routes", async () => {
+    const recruitment = await hiddenRar("STACKED_RECRUITMENT");
+    const programme = await hiddenRar("STACKED_PROGRAMME");
+    const recruit = { role: "recruiter", scope: "departments", departmentIds: [recruitment.unit] };
+    await staff("stacked-admin", { securityRole: "admin" });
+    const admin = await login("stacked-admin");
+    await staff("stacked-revoker", { securityRole: "admin" });
+    const revoker = await login("stacked-revoker");
+    const graduateAssignment = {
+      role: "graduate",
+      scope: "departments",
+      departmentIds: [programme.unit],
+    };
+    const incumbent = {
+      securityRole: "user",
+      specialistAssignments: [graduateAssignment, recruit],
+    };
+    const [actor] = await f.database
+      .insert(s.employees)
+      .values({
+        firstName: "Stacked",
+        lastName: "Specialist",
+        namecode: "stacked-specialist",
+        securityRole: "user",
+      })
+      .returning();
+    await admin
+      .patch(`/api/employees/${actor.id}/security-role`)
+      .send({
+        securityRole: "user",
+        specialistAssignments: [recruit, graduateAssignment],
+        expected: { securityRole: "user", specialistAssignments: [] },
+      })
+      .expect(200);
+    const [outside, inside] = await f.database
+      .insert(s.employees)
+      .values([
+        { firstName: "Outside", lastName: "Programme", orgUnitId: recruitment.unit },
+        { firstName: "Inside", lastName: "Programme", orgUnitId: programme.unit },
+      ])
+      .returning();
+    const [foreignGraduate, ownGraduate] = await f.database
+      .insert(s.graduates)
+      .values([
+        {
+          sourceEmployeeId: outside.id,
+          programmeOrgUnitId: recruitment.unit,
+          createdByEmployeeId: actor.id,
+        },
+        {
+          sourceEmployeeId: inside.id,
+          programmeOrgUnitId: programme.unit,
+          createdByEmployeeId: actor.id,
+        },
+      ])
+      .returning();
+    const specialist = await login("stacked-specialist");
+    const rars = await specialist.get("/api/rars").expect(200);
+    expect((rars.body as Array<{ id: number }>).map(({ id }) => id)).toEqual([recruitment.rar]);
+    const actorHeader: [string, string] = ["X-Expected-Employee-Id", String(actor.id)];
+    const graduate = await specialist
+      .get("/api/graduates")
+      .set(...actorHeader)
+      .expect(200);
+    expect(graduate.body.graduates.map(({ id }: { id: number }) => id)).toEqual([ownGraduate.id]);
+    await specialist
+      .post("/api/graduates/commands")
+      .set(...actorHeader)
+      .send({ kind: "withdraw", id: foreignGraduate.id, reason: "Not in scope" })
+      .expect(404);
+    await specialist
+      .post("/api/graduates/commands")
+      .set(...actorHeader)
+      .send({ kind: "withdraw", id: ownGraduate.id, reason: "In scope" })
+      .expect(200);
+    const accessPath = `/api/employees/${actor.id}/security-role`;
+    await revoker
+      .patch(accessPath)
+      .send({
+        securityRole: "user",
+        specialistAssignments: [recruit],
+        expected: incumbent,
+      })
+      .expect(200);
+    const beforeStale = await snapshot();
+    const stale = await admin
+      .patch(accessPath)
+      .send({
+        securityRole: "user",
+        specialistAssignments: [
+          ...incumbent.specialistAssignments,
+          {
+            role: "induction",
+            scope: "organisation",
+            departmentIds: [],
+          },
+        ],
+        expected: incumbent,
+      })
+      .expect(409);
+    expect(stale.body).toMatchObject({
+      code: "security_access_conflict",
+      error: expect.stringMatching(/reload/i),
+    });
+    await admin
+      .patch(accessPath)
+      .send({ securityRole: "manager", expected: incumbent })
+      .expect(409);
+    expect(await snapshot()).toEqual(beforeStale);
+    await admin
+      .patch(accessPath)
+      .send({
+        securityRole: "user",
+        expected: { securityRole: "user", specialistAssignments: [recruit] },
+      })
+      .expect(200)
+      .expect(({ body }) => expect(body.specialistAssignments).toEqual([recruit]));
+    await specialist
+      .get("/api/graduates")
+      .set(...actorHeader)
+      .expect(403);
+    await specialist.get("/api/rars").expect(200);
+    await admin
+      .patch(accessPath)
+      .send({
+        securityRole: "user",
+        specialistAssignments: [recruit],
+        expected: { securityRole: "manager", specialistAssignments: [recruit] },
+      })
+      .expect(409);
+    await admin
+      .patch(accessPath)
+      .send({
+        securityRole: null,
+        expected: { securityRole: "user", specialistAssignments: [recruit] },
+      })
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({ securityRole: null, specialistAssignments: [] })
+      );
+    await specialist.get("/api/rars").expect(403);
+  });
 
   it("denies hidden own-candidate list/calendar authority for user, recruiter and manager while retaining another candidate's panel", async () => {
     const actor = await staff("reader-self-panel");

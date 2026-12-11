@@ -66,7 +66,12 @@ export function useGraduateSurface(reset: () => void, permission: Permission = "
     }
   }
   watch(
-    [session.sessionRevision, session.employeeId, session.role],
+    [
+      session.sessionRevision,
+      session.employeeId,
+      session.role,
+      () => JSON.stringify(session.user.value?.specialistAssignments ?? []),
+    ],
     () => {
       ++generation;
       data.value = null;

@@ -1,3 +1,4 @@
+import type { DepartmentScopeReview, OrgScopeGrantInput } from "./organisation/organisation.js";
 import type { GraduateEnrolmentItem, GraduatePlacementReminder } from "./graduates/graduates.js";
 export * from "./recruitment/scheduling.js";
 export * from "./capability/capability.js";
@@ -122,6 +123,7 @@ export type Permission =
   | "manage:people"
   | "manage:rar"
   | "manage:applicants"
+  | "manage:offer-outcomes"
   | "manage:security"
   | "manage:review-decisions"
   | "delete:people"
@@ -144,10 +146,11 @@ const baseManager: Permission[] = [
   "manage:review-decisions",
   "manage:teams",
   "manage:induction",
+  "manage:graduates",
 ];
 const baseAdmin: Permission[] = [
   ...baseManager,
-  "manage:graduates",
+  "manage:offer-outcomes",
   "view:settings",
   "manage:settings",
   "manage:security",
@@ -162,7 +165,7 @@ export const rolePermissions: Record<SecurityRole, Permission[]> = {
   user: baseUser,
   graduate: [...baseUser, "manage:graduates"],
   induction: [...baseUser, "manage:induction"],
-  recruiter: baseRecruiter,
+  recruiter: [...baseRecruiter, "manage:offer-outcomes"],
   manager: baseManager,
   admin: baseAdmin,
 };
@@ -199,10 +202,103 @@ export function hasPermission(
   return isSecurityRole(role) && rolePermissions[role].includes(permission);
 }
 
+export const baseSecurityRoles = ["user", "manager", "admin"] as const;
+export type BaseSecurityRole = (typeof baseSecurityRoles)[number];
+export const specialistRoles = ["recruiter", "graduate", "induction"] as const;
+export type SpecialistRole = (typeof specialistRoles)[number];
+export type SpecialistAssignment = {
+  role: SpecialistRole;
+  scope: "organisation" | "departments" | "legacy";
+  departmentIds: number[];
+};
+
+export function specialistForPermission(permission: Permission): SpecialistRole | undefined {
+  if (permission === "manage:offer-outcomes") return "recruiter";
+  if (permission === "manage:graduates") return "graduate";
+  if (permission === "manage:induction") return "induction";
+  if (
+    permission !== "view:capability" &&
+    permission !== "view:org" &&
+    permission !== "view:teams" &&
+    baseRecruiter.includes(permission)
+  )
+    return "recruiter";
+  return undefined;
+}
+
+export function hasAccessPermission(
+  role: SecurityRole | null | undefined,
+  permission: Permission,
+  assignments: readonly SpecialistAssignment[] = []
+): boolean {
+  const specialist = specialistForPermission(permission);
+  return (
+    isSecurityRole(role) &&
+    (hasPermission(role, permission) ||
+      (specialist !== undefined &&
+        assignments.some((assignment) => assignment.role === specialist)))
+  );
+}
+
+/** Canonicalize set ordering without mutating the editor draft or stored assignments. */
+export function canonicalSpecialistAssignments(
+  assignments: readonly SpecialistAssignment[]
+): SpecialistAssignment[] {
+  return assignments
+    .map(({ role, scope, departmentIds }) => ({
+      role,
+      scope,
+      departmentIds: [...departmentIds].sort((a, b) => a - b),
+    }))
+    .sort((a, b) => specialistRoles.indexOf(a.role) - specialistRoles.indexOf(b.role));
+}
+
+export type SecurityAccessSnapshot = {
+  securityRole: BaseSecurityRole | null;
+  specialistAssignments: SpecialistAssignment[];
+};
+
+export type DisciplineLeadExpectation = {
+  disciplineId: number;
+  leadEmployeeId: number | null;
+};
+
+export type DisciplineLeadOption = DisciplineLeadExpectation & {
+  name: string;
+  leadName: string | null;
+};
+
+export type DisciplineLeadUpdate = {
+  /** Previously viewed lead IDs for the union of the employee's current and proposed disciplines. */
+  expected: DisciplineLeadExpectation[];
+  selected: number[];
+};
+
+/** Exact department IDs for this appointment. An empty selection removes it. */
+export type MobilityCoordinatorUpdate = { expected: number[]; selected: number[] };
+
+export type DepartmentScopesUpdate = {
+  review: DepartmentScopeReview;
+  expected: OrgScopeGrantInput[];
+  selected: OrgScopeGrantInput[];
+};
+
+export type SecurityAccessUpdate = {
+  /** Omit to preserve ordinary department grants, even when revoking base access. */
+  departmentScopes?: DepartmentScopesUpdate;
+  /** Omit to leave this appointment untouched, even when revoking base access. */
+  mobilityCoordinator?: MobilityCoordinatorUpdate;
+  /** Omit to leave canonical discipline appointments untouched, even when revoking base access. */
+  disciplineLead?: DisciplineLeadUpdate;
+  /** Omit to keep current assignments unless base access is revoked. */
+  specialistAssignments?: SpecialistAssignment[];
+  expected: SecurityAccessSnapshot;
+};
+
 export type SecurityRoleInput = {
   /** Null revokes: the person keeps their record and loses every permission. */
-  securityRole: SecurityRole | null;
-};
+  securityRole: BaseSecurityRole | null;
+} & SecurityAccessUpdate;
 
 export const vuetiwatchThemeNames = [
   "classic",
@@ -240,7 +336,8 @@ export type ThemePreferenceInput = {
 export type AuthenticatedUser = {
   username: string;
   displayName?: string;
-  role: SecurityRole;
+  role: SecurityRole | null;
+  specialistAssignments?: SpecialistAssignment[];
   employeeId: number | null;
   firstName: string | null;
   lastName: string | null;
@@ -510,6 +607,7 @@ export type EmployeeSummary = {
 };
 
 export type Employee = {
+  specialistAssignments?: SpecialistAssignment[] | null;
   id: number;
   orgUnitId?: number;
   orgUnitName?: string;

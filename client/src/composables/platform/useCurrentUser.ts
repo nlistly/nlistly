@@ -1,7 +1,9 @@
 import { computed, ref } from "vue";
 import { useHistoricalImportAccess } from "../transfer/useHistoricalImportAccess";
 import {
-  hasPermission,
+  hasAccessPermission,
+  isSecurityRole,
+  type SpecialistAssignment,
   type Permission,
   type SecurityRole,
   type ThemeMode,
@@ -14,6 +16,7 @@ export type CurrentUser = {
   displayName: string | null;
   /** Null means no assigned security role. */
   role: SecurityRole | null;
+  specialistAssignments?: SpecialistAssignment[];
   employeeId: number | null;
   firstName: string | null;
   lastName: string | null;
@@ -69,7 +72,7 @@ function hasApplicationAccess(me: CurrentUser): boolean {
     !!me.firstName &&
     Number.isSafeInteger(me.employeeId) &&
     (me.employeeId ?? 0) > 0 &&
-    me.role != null
+    isSecurityRole(me.role)
   );
 }
 
@@ -142,7 +145,8 @@ export function useCurrentUser() {
     role,
     isAdmin: computed(() => role.value === "admin"),
     employeeId: computed(() => user.value?.employeeId ?? null),
-    can: (permission: Permission) => hasPermission(role.value, permission),
+    can: (permission: Permission) =>
+      hasAccessPermission(role.value, permission, user.value?.specialistAssignments),
     getMe,
     refreshMe,
     load: getMe,

@@ -89,7 +89,10 @@ describe.skipIf(!url)("role assignment exceptions on real PostgreSQL and HTTP", 
     const admin = await f.agent("admin");
     await admin
       .patch("/api/employees/3/security-role")
-      .send({ securityRole: "manager" })
+      .send({
+        securityRole: "manager",
+        expected: { securityRole: "user", specialistAssignments: [] },
+      })
       .expect(200);
     await f.pool.query(
       'INSERT INTO employee_org_scope_grants ("employeeId","orgUnitId","includeDescendants") VALUES (3,1,false)'
@@ -144,7 +147,10 @@ describe.skipIf(!url)("role assignment exceptions on real PostgreSQL and HTTP", 
       .expect(200);
     await admin
       .patch("/api/employees/5/security-role")
-      .send({ securityRole: "manager" })
+      .send({
+        securityRole: "manager",
+        expected: { securityRole: "user", specialistAssignments: [] },
+      })
       .expect(200);
     const before = await snapshot();
     await (
@@ -826,6 +832,38 @@ describe.skipIf(!url)("role assignment exceptions on real PostgreSQL and HTTP", 
       .expect(409);
     const fresh = await approveException();
     const framework = await f.target();
+    const {
+      rows: [original],
+    } = await f.pool.query(
+      'SELECT id,snapshot FROM competency_framework_versions WHERE "competencyId"=$1',
+      [competencyId]
+    );
+    const archive = {
+      analyticsBenchmarkFrameworkVersionId: original.id,
+      analyticsBenchmarkRevision: 9,
+      analyticsBenchmarkSettings: [
+        { criterionId: original.snapshot.criteria[0].criterionId, critical: true, desiredDepth: 3 },
+      ],
+    };
+    await f.pool.query(
+      'UPDATE role_capability_settings SET "analyticsBenchmarkFrameworkVersionId"=$1,"analyticsBenchmarkRevision"=$2,"analyticsBenchmarkSettings"=$3 WHERE "roleId"=20',
+      [
+        archive.analyticsBenchmarkFrameworkVersionId,
+        archive.analyticsBenchmarkRevision,
+        JSON.stringify(archive.analyticsBenchmarkSettings),
+      ]
+    );
+    const retiredRoute = "/api/admin/roles/20/analytics-benchmark";
+    await admin.get(retiredRoute).expect(404);
+    await admin
+      .put(retiredRoute)
+      .send({ frameworkVersionId: null, settings: [], version: 9 })
+      .expect(404);
+    const listed = (await admin.get("/api/admin").expect(200)).body.roles.find(
+      (row: { id: number }) => row.id === 20
+    );
+    expect(listed).toMatchObject({ competencyId, competencyRequirementRevision: 1 });
+    for (const key of Object.keys(archive)) expect(listed).not.toHaveProperty(key);
     await f.pool.query("INSERT INTO pay_bands (id,name) VALUES (11,'Changed synthetic band')");
     const definition = { name: "Renamed", title: "Changed title", competencyId, payBandId: 11 };
     await admin
@@ -833,25 +871,6 @@ describe.skipIf(!url)("role assignment exceptions on real PostgreSQL and HTTP", 
       .send(definition)
       .expect(200)
       .expect(({ body }) => expect(body.competencyRequirementRevision).toBe(1));
-    const { rows: matching } = await f.pool.query<RowDataPacket>(
-      'SELECT id FROM competency_framework_versions WHERE "competencyId"=$1',
-      [competencyId]
-    );
-    await f.pool.query(
-      'UPDATE role_capability_settings SET "analyticsBenchmarkFrameworkVersionId"=$1,"analyticsBenchmarkRevision"="analyticsBenchmarkRevision"+1 WHERE "roleId"=20',
-      [matching[0]!.id]
-    );
-    await admin
-      .patch("/api/admin/roles/20")
-      .send(definition)
-      .expect(200)
-      .expect(({ body }) =>
-        expect(body).toMatchObject({
-          competencyRequirementRevision: 1,
-          analyticsBenchmarkFrameworkVersionId: matching[0]!.id,
-          analyticsBenchmarkRevision: 2,
-        })
-      );
     expect(
       (
         await f.pool.query<RowDataPacket>(
@@ -866,14 +885,9 @@ describe.skipIf(!url)("role assignment exceptions on real PostgreSQL and HTTP", 
         .send({ ...definition, competencyId: required })
         .expect(200);
     const { rows: role } = await f.pool.query<RowDataPacket>(
-      'SELECT "competencyRequirementRevision","analyticsBenchmarkFrameworkVersionId","analyticsBenchmarkRevision","analyticsBenchmarkSettings" FROM role_capability_settings WHERE "roleId"=20'
+      'SELECT * FROM role_capability_settings WHERE "roleId"=20'
     );
-    expect(role[0]).toMatchObject({
-      competencyRequirementRevision: 3,
-      analyticsBenchmarkFrameworkVersionId: null,
-      analyticsBenchmarkRevision: 4,
-      analyticsBenchmarkSettings: [],
-    });
+    expect(role[0]).toMatchObject({ competencyRequirementRevision: 3, ...archive });
     const { rows: bound } = await f.pool.query<RowDataPacket>(
       'SELECT state,version,"decidedByEmployeeId" FROM capability_assignment_exceptions WHERE id=$1',
       [fresh.id]

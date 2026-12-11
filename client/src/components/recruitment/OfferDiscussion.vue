@@ -90,7 +90,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, onBeforeUnmount } from "vue";
 import {
-  canRecordOfferOutcome,
   isCalendarDate,
   type OfferDetails,
   type OfferEventInput,
@@ -110,7 +109,7 @@ const emit = defineEmits<{
   read: [id: number];
 }>();
 const { can, user, role, sessionRevision } = useCurrentUser();
-const canRecord = computed(() => canRecordOfferOutcome(role.value));
+const canRecord = computed(() => can("manage:offer-outcomes"));
 const details = ref<OfferDetails | null>(null);
 const error = ref("");
 const readError = ref("");

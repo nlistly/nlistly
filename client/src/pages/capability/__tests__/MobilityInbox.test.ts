@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";
 import MobilityInbox from "../MobilityInbox.vue";
 import { clearSession } from "@/composables/platform/useCurrentUser";
-import { context, mountPage, press, response, writes } from "./helpers";
+import { context, mountPage, press, response, session, writes } from "./helpers";
 import { interest } from "./mobilityFixtures";
 afterEach(() => {
   clearSession();
@@ -142,6 +142,38 @@ describe("MobilityInbox", () => {
       ).toBeDefined();
       wrapper.unmount();
     }
+  });
+  it("clears a record and its fetched note when it leaves a still-appointed coordinator's inbox", async () => {
+    let rows = [interest({ coordinatorNote: "Earlier private note" })];
+    const { wrapper, fetchMock } = await mountPage(MobilityInbox, {
+      actor: { ...context, mobilityCoordinator: true },
+      fetch: () => response(rows),
+    });
+    await press(wrapper, "Acknowledge");
+    rows = [];
+    await press(wrapper, "Refresh inbox");
+    expect(wrapper.text()).not.toContain("Ada One");
+    expect(wrapper.get('input[aria-label="Coordinator note"]').element).toHaveProperty("value", "");
+    expect(
+      wrapper.findAll("button").find((button) => button.text() === "Confirm acknowledge")?.element
+        .disabled
+    ).toBe(true);
+    expect(writes(fetchMock)).toEqual([]);
+    wrapper.unmount();
+  });
+  it("discards a previous employee's open command and unsaved note on session replacement", async () => {
+    const { wrapper, fetchMock } = await mountPage(MobilityInbox, {
+      actor: { ...context, mobilityCoordinator: true },
+      fetch: () => response([interest()]),
+    });
+    await press(wrapper, "Acknowledge");
+    await wrapper.get('input[aria-label="Coordinator note"]').setValue("Employee one draft");
+    session(99, "user");
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("Ada One");
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(writes(fetchMock)).toEqual([]);
+    wrapper.unmount();
   });
   it("retries only a read after a successful coordinator command and failed refresh", async () => {
     let saved = false,

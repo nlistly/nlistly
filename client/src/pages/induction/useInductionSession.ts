@@ -15,6 +15,7 @@ export function useInductionSession(
           session.user.value?.username,
           session.employeeId.value,
           session.role.value,
+          session.user.value?.specialistAssignments ?? [],
           resource(),
         ])
       : null

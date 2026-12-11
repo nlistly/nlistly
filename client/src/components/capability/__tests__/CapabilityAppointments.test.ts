@@ -14,35 +14,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("Capability configuration", () => {
-  it("uses the dedicated eligible ID/name projection for both pickers, never the roleless workforce directory", async () => {
-    const { wrapper, fetchMock } = await mountPage(CapabilityAppointments, {
-      actor: { ...context, canManageSettings: true },
-      fetch: (url) =>
-        response(
-          url.endsWith("/catalogue")
-            ? catalogue
-            : url.endsWith("/candidates")
-              ? [{ id: 2, name: "Eligible User" }]
-              : url.endsWith("/directory")
-                ? [{ id: 7, firstName: "Roleless", lastName: "Workforce", awards: [] }]
-                : url.endsWith("/appointments")
-                  ? { disciplineLeads: [], teamLeads: [], mobilityCoordinatorIds: [] }
-                  : []
-        ),
-    });
-    const pickers = wrapper.findAllComponents({ name: "AutocompleteStub" });
-    expect(pickers[0]!.props("items")).toEqual([
-      { id: null, title: "No appointed lead" },
-      { id: 2, title: "Eligible User" },
-    ]);
-    expect(pickers[1]!.props("items")).toEqual([{ id: 2, title: "Eligible User" }]);
-    expect(
-      fetchMock.mock.calls.some((c) => c[0] === "/api/capability/appointments/candidates")
-    ).toBe(true);
-    expect(fetchMock.mock.calls.some((c) => c[0] === "/api/capability/directory")).toBe(false);
-    expect(writes(fetchMock)).toEqual([]);
-    wrapper.unmount();
-  });
   it("remembers successful scale publication when canonical discovery fails and cannot replay it", async () => {
     let published = false;
     const scale = {
@@ -71,7 +42,12 @@ describe("Capability configuration", () => {
           url.endsWith("/catalogue")
             ? catalogue
             : url.endsWith("/appointments")
-              ? { disciplineLeads: [], teamLeads: [], mobilityCoordinatorIds: [] }
+              ? {
+                  disciplineLeads: [],
+                  teamLeads: [],
+                  mobilityCoordinatorIds: [],
+                  mobilityCoordinators: [],
+                }
               : []
         );
       },
@@ -87,84 +63,43 @@ describe("Capability configuration", () => {
     expect(writes(fetchMock)).toHaveLength(1);
     wrapper.unmount();
   });
-  it("derives full-team access from reporting lines and saves searchable appointments without losing another draft", async () => {
-    let leadId: number | null = null,
-      mobilityIds: number[] = [];
+  it("shows coordinator names and status read-only even if the discipline summary fails", async () => {
     const { wrapper, fetchMock } = await mountPage(CapabilityAppointments, {
       actor: { ...context, canManageSettings: true },
-      fetch: (url, init) => {
-        if (init?.method === "PUT") {
-          const body = JSON.parse(String(init.body)) as {
-            employeeId: number;
-            employeeIds: number[];
-          };
-          if (url.includes("/disciplines/")) leadId = body.employeeId;
-          else mobilityIds = body.employeeIds;
-          return response(null, 204);
-        }
-        if (url.endsWith("/candidates")) return response([{ id: 2, name: "Current Lead" }]);
-        return response(
-          url.endsWith("/catalogue")
-            ? catalogue
-            : url.endsWith("/directory")
-              ? [
-                  {
-                    id: 2,
-                    firstName: "Current",
-                    lastName: "Lead",
-                    team: null,
-                    role: null,
-                    awards: [],
-                  },
-                ]
-              : url === "/api/admin"
-                ? { teams: [{ id: 8, name: "Platform" }] }
-                : url.endsWith("/appointments")
-                  ? {
-                      disciplineLeads: leadId ? [{ disciplineId: 5, employeeId: leadId }] : [],
-                      teamLeads: [{ teamId: 8, employeeId: 2 }],
-                      mobilityCoordinatorIds: mobilityIds,
-                    }
-                  : url.endsWith("/context")
-                    ? { ...context, canManageSettings: true }
-                    : []
-        );
+      fetch: (url) => {
+        if (url === "/api/employees/discipline-lead-options")
+          return response({ error: "Unavailable" }, 503);
+        if (url === "/api/capability/appointments")
+          return response({
+            disciplineLeads: [],
+            teamLeads: [],
+            mobilityCoordinatorIds: [2, 9],
+            mobilityCoordinators: [
+              {
+                employeeId: 2,
+                name: "Current Coordinator",
+                appEnabled: true,
+                departmentIds: [4, 5],
+              },
+              { employeeId: 9, name: "Former App User", appEnabled: false, departmentIds: [5] },
+            ],
+          });
+        if (url === "/api/capability/scales") return response([]);
+        if (url === "/api/capability/context")
+          return response({ ...context, canManageSettings: true });
+        throw new Error(`Unexpected request: ${url}`);
       },
     });
-    expect(wrapper.findAll("select").map((picker) => picker.attributes("aria-label"))).toEqual([
-      "Lead · Software",
-      "Central mobility coordinators",
+    expect(wrapper.text()).toContain("Unable to load current discipline leads.");
+    const summary = wrapper.get('[data-test="mobility-coordinator-summary"]');
+    expect(summary.findAll("li").map((row) => row.text())).toEqual([
+      "Current Coordinator - Active · 2 departments",
+      "Former App User - App access unavailable · 1 department",
     ]);
-    expect(wrapper.text()).not.toContain("Save team leads");
-    expect(wrapper.findAllComponents({ name: "AutocompleteStub" })).toHaveLength(2);
-    const picker = wrapper.findAllComponents({ name: "AutocompleteStub" })[0]!;
-    expect(picker.props()).toMatchObject({
-      itemTitle: "title",
-      itemValue: "id",
-      filterKeys: ["title"],
-      clearable: true,
-    });
-    expect(picker.props("items")).toContainEqual({ id: 2, title: "Current Lead" });
-    await wrapper.find('select[aria-label="Lead · Software"]').setValue("1");
-    await wrapper.find('select[aria-label="Central mobility coordinators"]').setValue(["0"]);
-    await press(wrapper, "Save lead · Software");
-    expect(
-      (
-        wrapper.find('select[aria-label="Central mobility coordinators"]')
-          .element as HTMLSelectElement
-      ).selectedOptions.length
-    ).toBe(1);
-    await press(wrapper, "Save mobility coordinators");
-    expect(writes(fetchMock)).toEqual([
-      { url: "/api/capability/appointments/disciplines/5", method: "PUT", body: { employeeId: 2 } },
-      { url: "/api/capability/appointments/mobility", method: "PUT", body: { employeeIds: [2] } },
-    ]);
-    expect(
-      fetchMock.mock.calls.some(
-        (call: unknown[]) =>
-          call[0] === "/api/admin" || String(call[0]).includes("/appointments/teams")
-      )
-    ).toBe(false);
+    expect(summary.get('a[href="/admin/roles"]').text()).toContain("Roles & permissions");
+    expect(summary.find("button,input,select").exists()).toBe(false);
+    expect(wrapper.findAllComponents({ name: "AutocompleteStub" })).toHaveLength(0);
+    expect(writes(fetchMock)).toEqual([]);
     wrapper.unmount();
   });
   it("compares stale scale versions while retaining the administrator labels", async () => {
@@ -193,7 +128,12 @@ describe("Capability configuration", () => {
             : url === "/api/admin"
               ? { teams: [] }
               : url.endsWith("/appointments")
-                ? { disciplineLeads: [], teamLeads: [], mobilityCoordinatorIds: [] }
+                ? {
+                    disciplineLeads: [],
+                    teamLeads: [],
+                    mobilityCoordinatorIds: [],
+                    mobilityCoordinators: [],
+                  }
                 : url.endsWith("/scales")
                   ? [{ ...scale, version: changed ? 5 : 4 }]
                   : []
@@ -211,63 +151,6 @@ describe("Capability configuration", () => {
     await press(wrapper, "Keep labels using refreshed version");
     await press(wrapper, "Save scale draft");
     expect(writes(fetchMock).at(-1)?.body.version).toBe(5);
-    wrapper.unmount();
-  });
-  it("configures explicit appointments without showing private assessment content", async () => {
-    let appointed = false;
-    const { wrapper, fetchMock } = await mountPage(CapabilityAppointments, {
-      actor: { ...context, canManageSettings: true },
-      fetch: (url, init) => {
-        if (init?.method === "PUT") {
-          appointed = true;
-          return response(null, 204);
-        }
-        if (url.endsWith("/candidates")) return response([{ id: 2, name: "Current Lead" }]);
-        return response(
-          url.endsWith("/catalogue")
-            ? catalogue
-            : url.endsWith("/directory")
-              ? [
-                  {
-                    id: 2,
-                    firstName: "Current",
-                    lastName: "Lead",
-                    team: null,
-                    role: null,
-                    awards: [],
-                  },
-                ]
-              : url === "/api/admin"
-                ? { teams: [{ id: 8, name: "Platform" }] }
-                : url.endsWith("/appointments")
-                  ? {
-                      disciplineLeads: [{ disciplineId: 5, employeeId: appointed ? null : 2 }],
-                      teamLeads: [],
-                      mobilityCoordinatorIds: [],
-                    }
-                  : url.endsWith("/context")
-                    ? { ...context, canManageSettings: true }
-                    : []
-        );
-      },
-    });
-    expect(wrapper.get('select[aria-label="Lead · Software"]').element).toHaveProperty(
-      "value",
-      "1"
-    );
-    await wrapper.find('select[aria-label="Lead · Software"]').setValue("0");
-    await press(wrapper, "Save lead · Software");
-    expect(writes(fetchMock)).toEqual([
-      {
-        url: "/api/capability/appointments/disciplines/5",
-        method: "PUT",
-        body: { employeeId: null },
-      },
-    ]);
-    expect(fetchMock.mock.calls.some((c) => c[0] === "/api/capability/context")).toBe(true);
-    expect(fetchMock.mock.calls.some((c) => /review|assessment|\/me$/.test(String(c[0])))).toBe(
-      false
-    );
     wrapper.unmount();
   });
   it("keeps administrative discovery closed to an unappointed ordinary user", async () => {
@@ -297,7 +180,12 @@ describe("Capability configuration", () => {
             : url === "/api/admin"
               ? { teams: [] }
               : url.endsWith("/appointments")
-                ? { disciplineLeads: [], teamLeads: [], mobilityCoordinatorIds: [] }
+                ? {
+                    disciplineLeads: [],
+                    teamLeads: [],
+                    mobilityCoordinatorIds: [],
+                    mobilityCoordinators: [],
+                  }
                 : url.endsWith("/scales")
                   ? init?.method === "POST"
                     ? scale

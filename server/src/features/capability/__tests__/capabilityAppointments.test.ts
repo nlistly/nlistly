@@ -121,7 +121,9 @@ describe.skipIf(!explicitUrl)("capability appointments and reporting lines on Po
       await expect(store.replaceDisciplineLead(10, 3, username)).rejects.toMatchObject({
         status: 403,
       });
-      await expect(store.replaceMobilityCoordinators([3], username)).rejects.toMatchObject({
+      await expect(
+        store.replaceMobilityCoordinators([{ employeeId: 3, departmentIds: [1] }], username)
+      ).rejects.toMatchObject({
         status: 403,
       });
       await expect(store.getConfiguration(username)).rejects.toMatchObject({ status: 403 });
@@ -131,16 +133,21 @@ describe.skipIf(!explicitUrl)("capability appointments and reporting lines on Po
         status: 409,
         code: "invalid_appointment",
       });
-      await expect(store.replaceMobilityCoordinators([id], "admin")).rejects.toMatchObject({
+      await expect(
+        store.replaceMobilityCoordinators([{ employeeId: id, departmentIds: [1] }], "admin")
+      ).rejects.toMatchObject({
         status: 409,
       });
     }
     await store.replaceDisciplineLead(10, 3, "admin");
-    await store.replaceMobilityCoordinators([3], "admin");
+    await store.replaceMobilityCoordinators([{ employeeId: 3, departmentIds: [1] }], "admin");
     expect(await store.getConfiguration("admin")).toEqual({
       disciplineLeads: [{ disciplineId: 10, employeeId: 3 }],
       teamLeads: [],
       mobilityCoordinatorIds: [3],
+      mobilityCoordinators: [
+        { employeeId: 3, name: "Fixture Lead", appEnabled: true, departmentIds: [1] },
+      ],
     });
     expect(await store.context("lead")).toMatchObject({
       employeeId: 3,
@@ -237,11 +244,21 @@ describe.skipIf(!explicitUrl)("capability appointments and reporting lines on Po
     await fixture.pool.query(
       "INSERT INTO competency_assessments (\"reviewId\",phase,\"authorEmployeeId\",answers,\"createdByEmployeeId\") VALUES (101,'reviewer',2,jsonb_build_array(jsonb_build_object('narrative','PRIVATE EVIDENCE')),2)"
     );
+    await fixture.pool.query(
+      "INSERT INTO competency_assessments (\"reviewId\",phase,\"authorEmployeeId\",answers,\"createdByEmployeeId\") VALUES (102,'approver',3,jsonb_build_array(jsonb_build_object('narrative','OUTGOING DRAFT')),3)"
+    );
     const { rows: evidenceBefore } = await fixture.pool.query(
-      "SELECT * FROM competency_assessments"
+      "SELECT * FROM competency_assessments WHERE phase = 'reviewer'"
     );
     await store.replaceDisciplineLead(10, 3, "admin");
-    await store.replaceDisciplineLead(10, 1, "admin");
+    const employeeAccess = createEmployeeStore(fixture.database);
+    await employeeAccess.setSecurityRole(1, "user", "admin", {
+      expected: { securityRole: "user", specialistAssignments: [] },
+      disciplineLead: {
+        expected: [{ disciplineId: 10, leadEmployeeId: 3 }],
+        selected: [10],
+      },
+    });
     const reviews = await fixture.database
       .select()
       .from(competencyReviews)
@@ -250,9 +267,19 @@ describe.skipIf(!explicitUrl)("capability appointments and reporting lines on Po
       states.map((state, index) => [state, index < 3 ? 1 : 3, index < 3 ? 2 : 1])
     );
     const { rows: evidenceAfter } = await fixture.pool.query(
-      "SELECT * FROM competency_assessments"
+      "SELECT * FROM competency_assessments WHERE phase = 'reviewer'"
     );
     expect(evidenceAfter).toEqual(evidenceBefore);
+    const {
+      rows: [outgoing],
+    } = await fixture.pool.query("SELECT * FROM competency_assessments WHERE phase = 'approver'");
+    expect(outgoing).toMatchObject({
+      authorEmployeeId: 3,
+      answers: [{ narrative: "OUTGOING DRAFT" }],
+      version: 2,
+      supersededAt: expect.any(Date),
+      submittedAt: null,
+    });
     const audits = await fixture.database
       .select()
       .from(auditEvents)
@@ -264,10 +291,22 @@ describe.skipIf(!explicitUrl)("capability appointments and reporting lines on Po
       /PRIVATE|answers|reviewer/
     );
     await fixture.pool.query(
-      "CREATE OR REPLACE FUNCTION fixture_fail_rebind_function() RETURNS trigger LANGUAGE plpgsql AS $fixture$ BEGIN IF NEW.action = 'review_approver_rebound' THEN RAISE EXCEPTION USING MESSAGE='fixture audit failure', ERRCODE='P0001'; END IF; RETURN NEW; END $fixture$; CREATE TRIGGER fixture_fail_rebind BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION fixture_fail_rebind_function()"
+      "CREATE OR REPLACE FUNCTION fixture_fail_rebind_function() RETURNS trigger LANGUAGE plpgsql AS $fixture$ BEGIN IF NEW.action = 'security_role_changed' THEN RAISE EXCEPTION USING MESSAGE='fixture audit failure', ERRCODE='P0001'; END IF; RETURN NEW; END $fixture$; CREATE TRIGGER fixture_fail_rebind BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION fixture_fail_rebind_function()"
     );
     try {
-      await expect(store.replaceDisciplineLead(10, 2, "admin")).rejects.toThrow();
+      await expect(
+        employeeAccess.setSecurityRole(2, "manager", "admin", {
+          expected: { securityRole: "user", specialistAssignments: [] },
+          disciplineLead: {
+            expected: [{ disciplineId: 10, leadEmployeeId: 1 }],
+            selected: [10],
+          },
+        })
+      ).rejects.toMatchObject({ cause: { code: "P0001", message: "fixture audit failure" } });
+      expect(
+        (await fixture.database.select().from(employees).where(eq(employees.id, 2)))[0]
+          ?.securityRole
+      ).toBe("user");
       expect((await store.getConfiguration("admin")).disciplineLeads).toEqual([
         { disciplineId: 10, employeeId: 1 },
       ]);
@@ -544,7 +583,7 @@ describe.skipIf(!explicitUrl)("capability appointments and reporting lines on Po
     const store = appointments.createCapabilityAppointmentStore(fixture.database);
     await store.replaceDisciplineLead(10, 3, "admin");
     await fixture.pool.query('UPDATE employees SET "teamId"=30,"lineManagerId"=3 WHERE id=1');
-    await store.replaceMobilityCoordinators([3], "admin");
+    await store.replaceMobilityCoordinators([{ employeeId: 3, departmentIds: [1] }], "admin");
     for (const username of ["admin", "manager", "subject"]) {
       await expect(store.requireDisciplineLead(username, 10)).rejects.toMatchObject({
         status: 404,
@@ -625,14 +664,22 @@ describe.skipIf(!explicitUrl)("capability appointments and reporting lines on Po
 
   it("rolls back coordinator replacements with audit failures", async () => {
     const store = appointments.createCapabilityAppointmentStore(fixture.database);
-    await store.replaceMobilityCoordinators([2], "admin");
+    await store.replaceMobilityCoordinators([{ employeeId: 2, departmentIds: [1] }], "admin");
     const before = await store.getConfiguration("admin");
     const auditsBefore = await fixture.database.select().from(auditEvents);
     await fixture.pool.query(
       "CREATE OR REPLACE FUNCTION fixture_fail_roster_audit_function() RETURNS trigger LANGUAGE plpgsql AS $fixture$ BEGIN IF NEW.action = 'mobility_coordinators_changed' THEN RAISE EXCEPTION USING MESSAGE='fixture roster audit failure', ERRCODE='P0001'; END IF; RETURN NEW; END $fixture$; CREATE TRIGGER fixture_fail_roster_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION fixture_fail_roster_audit_function()"
     );
     try {
-      await expect(store.replaceMobilityCoordinators([1, 3], "admin")).rejects.toThrow();
+      await expect(
+        store.replaceMobilityCoordinators(
+          [
+            { employeeId: 1, departmentIds: [1] },
+            { employeeId: 3, departmentIds: [1] },
+          ],
+          "admin"
+        )
+      ).rejects.toThrow();
       expect(await store.getConfiguration("admin")).toEqual(before);
       expect(await fixture.database.select().from(auditEvents)).toEqual(auditsBefore);
     } finally {

@@ -4,7 +4,7 @@ import type { CapabilityAppointmentStore } from "../../db/capability/capabilityA
 import type { CapabilityCatalogueStore } from "../../db/capability/capabilityCatalogue.js";
 import type { CapabilityFrameworkStore } from "../../db/capability/capabilityFrameworks.js";
 import { CapabilityError } from "./capabilityError.js";
-import { inputObject, invalidInput, pathId, positiveInteger } from "./capabilityInput.js";
+import { inputObject, pathId, positiveInteger } from "./capabilityInput.js";
 import { capabilityFrameworkRoutes } from "./capabilityFrameworkRoutes.js";
 import { capabilityReviewRoutes } from "./capabilityReviewRoutes.js";
 import type { CapabilityReviewStore } from "../../db/capability/capabilityReviews.js";
@@ -35,12 +35,6 @@ type Options = {
   username: (req: express.Request) => string;
   role: (req: express.Request) => Promise<SecurityRole | null>;
 };
-function employeeIds(value: unknown): number[] {
-  if (!Array.isArray(value)) return invalidInput();
-  const ids = value.map(positiveInteger);
-  if (new Set(ids).size !== ids.length) return invalidInput();
-  return ids;
-}
 export function capabilityRoutes(options: Options) {
   const router = express.Router();
   const { appointments, frameworks, catalogue, username } = options;
@@ -91,6 +85,7 @@ export function capabilityRoutes(options: Options) {
   });
   router.get("/appointments", async (req, res, next) => {
     try {
+      res.set("Cache-Control", "no-store");
       res.json(await appointments.getConfiguration(username(req)));
     } catch (error) {
       next(error);
@@ -104,42 +99,35 @@ export function capabilityRoutes(options: Options) {
       next(error);
     }
   });
-  router.use(
-    ["/appointments/disciplines/:id", "/appointments/mobility"],
-    async (req, _res, next) => {
-      try {
-        const actor = await appointments.resolveActor(username(req));
-        if (!hasPermission(actor.securityRole, "manage:settings"))
-          throw new CapabilityError(
-            403,
-            "settings_access_denied",
-            "Settings administration required"
-          );
-        next();
-      } catch (error) {
-        next(error);
-      }
-    }
-  );
-  router.put("/appointments/disciplines/:id", async (req, res, next) => {
+  router.use("/appointments/disciplines/:id", async (req, _res, next) => {
     try {
-      const id = pathId(req.params.id);
-      const body = inputObject(req.body, ["employeeId"]);
-      const employeeId = body.employeeId === null ? null : positiveInteger(body.employeeId);
-      await appointments.replaceDisciplineLead(id, employeeId, username(req));
-      if (employeeId === null) res.status(204).send();
-      else res.json({ disciplineId: id, employeeId });
+      const actor = await appointments.resolveActor(username(req));
+      if (!hasPermission(actor.securityRole, "manage:settings"))
+        throw new CapabilityError(
+          403,
+          "settings_access_denied",
+          "Settings administration required"
+        );
+      next();
     } catch (error) {
       next(error);
     }
   });
-  router.put("/appointments/mobility", async (req, res, next) => {
+  router.put("/appointments/disciplines/:id", async (req, res, next) => {
     try {
-      const body = inputObject(req.body, ["employeeIds"]);
-      const ids = employeeIds(body.employeeIds);
-      await appointments.replaceMobilityCoordinators(ids, username(req));
-      if (!ids.length) res.status(204).send();
-      else res.json({ employeeIds: ids });
+      const id = pathId(req.params.id);
+      const body = inputObject(req.body, ["employeeId", "expectedLeadEmployeeId"]);
+      const employeeId = body.employeeId === null ? null : positiveInteger(body.employeeId);
+      const expectedLeadEmployeeId =
+        body.expectedLeadEmployeeId === null ? null : positiveInteger(body.expectedLeadEmployeeId);
+      await appointments.replaceDisciplineLead(
+        id,
+        employeeId,
+        username(req),
+        expectedLeadEmployeeId
+      );
+      if (employeeId === null) res.status(204).send();
+      else res.json({ disciplineId: id, employeeId });
     } catch (error) {
       next(error);
     }

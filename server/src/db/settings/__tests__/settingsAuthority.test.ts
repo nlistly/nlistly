@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAdminStore, createCapabilityBenchmarkStore, type AdminStore } from "../admin.js";
+import { createAdminStore, type AdminStore } from "../admin.js";
 import { memoryDatabase } from "../../../__tests__/fixtures/recruitmentTestDatabase.js";
 import { withOperationalScope } from "../../scope/operationalScope.js";
 import type { db } from "../../index.js";
@@ -34,9 +34,6 @@ function fixture(securityRole: string | null = "admin", disabled = false) {
     role_capability_settings: [7, 8].map((roleId) => ({
       roleId,
       competencyRequirementRevision: 1,
-      analyticsBenchmarkRevision: 1,
-      analyticsBenchmarkSettings: [],
-      analyticsBenchmarkFrameworkVersionId: null,
     })),
     disciplines: [{ id: 7, name: "Synthetic discipline" }],
     competencies: [{ id: 7, name: "Synthetic competency", disciplineId: 7 }],
@@ -195,9 +192,8 @@ describe("classification commands through the actual AdminStore facade", () => {
 const guardedRoleCommands: Command[] = [
   { name: "updateRole", run: (s, u) => s.updateRole(7, role, u), action: "updated" },
 ];
-const benchmarkInput = { frameworkVersionId: null, settings: [], version: 1 };
 
-describe("role requirement and benchmark authority prefix", () => {
+describe("role requirement authority", () => {
   for (const command of guardedRoleCommands) {
     it.each(denied)(
       `${command.name} rejects $label before any domain work`,
@@ -224,38 +220,6 @@ describe("role requirement and benchmark authority prefix", () => {
       expect(f.rows.audit_events).toMatchObject([{ action: command.action }]);
     });
   }
-  it.each(denied)(
-    "benchmark rejects $label despite cached admin scope",
-    async ({ username, role, disabled }) => {
-      const f = fixture(role, disabled),
-        before = structuredClone(f.rows);
-      await expect(
-        withOperationalScope(staleScope, () =>
-          createCapabilityBenchmarkStore(f.database as unknown as typeof db).updateBenchmark(
-            7,
-            benchmarkInput,
-            username
-          )
-        )
-      ).rejects.toMatchObject({ status: 403 });
-      expect(f.rows).toEqual(before);
-    }
-  );
-  it("benchmark locks serial authority before retained discipline/competency/role locks", async () => {
-    const f = fixture();
-    await createCapabilityBenchmarkStore(f.database as unknown as typeof db).updateBenchmark(
-      7,
-      benchmarkInput,
-      "settings-admin"
-    );
-    expect(
-      f.operations
-        .filter((op) => op.kind === "lock")
-        .map((op) => op.table)
-        .slice(0, 2)
-    ).toEqual(["organisation_control", "employees"]);
-    expect(f.rows.audit_events).toMatchObject([{ action: "analytics_benchmark_updated" }]);
-  });
 });
 
 describe("global settings direct-consumer authority", () => {

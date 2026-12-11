@@ -93,7 +93,10 @@
   <v-card class="mt-6">
     <template #title>My interests</template>
     <v-card-text>
-      <p>Shared privately with you and appointed central mobility coordinators.</p>
+      <p>
+        Shared privately with you and the mobility coordinators appointed for your current
+        department.
+      </p>
       <p v-if="!own.length && ownLoaded">No interests recorded.</p>
       <article v-for="item in own" :key="item.id" class="interest-history py-4 px-0">
         <div class="d-flex align-center justify-space-between flex-wrap gr-3 gc-5 mb-2">

@@ -719,7 +719,7 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
     await accept(second.id, secondRequest).expect(201);
     expect(await rows(second.id)).toHaveLength(1);
     const admin = await agent();
-    const runId = (await rows(first.id))[0].id;
+    const [{ id: runId, orgUnitId: intakeDepartment }] = await rows(first.id);
     const linked = await admin.get(`/api/induction/${runId}`).expect(200);
     expect(linked.body).toMatchObject({
       starterName: "Explicit Profile",
@@ -802,6 +802,41 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
       recruitmentHref: `/hiring-decisions/${first.rarId}?applicantId=${first.id}`,
     });
     expect(linked.body.source).not.toHaveProperty("applicantProfileId");
+    const [coordinator] = await db
+      .insert(s.employees)
+      .values({
+        namecode: "ind-stack-reader",
+        firstName: "Induction",
+        lastName: "Coordinator",
+        securityRole: "user",
+        specialistAssignments: [
+          { role: "induction", scope: "departments", departmentIds: [intakeDepartment] },
+        ],
+      })
+      .returning();
+    const coordinatorHttp = await agent("ind-stack-reader");
+    const inductionOnly = await coordinatorHttp.get(detailPath).expect(200);
+    expect(inductionOnly.body.source).toMatchObject({
+      kind: "recruitment",
+      rarLink: null,
+      recruitmentHref: null,
+    });
+    expect(inductionOnly.body.source).not.toHaveProperty("applicantProfileId");
+    await db
+      .update(s.employees)
+      .set({
+        specialistAssignments: [
+          ...coordinator.specialistAssignments,
+          { role: "recruiter", scope: "departments", departmentIds: [intakeDepartment] },
+        ],
+      })
+      .where(eq(s.employees.id, coordinator.id));
+    const both = await coordinatorHttp.get(detailPath).expect(200);
+    expect(both.body.source).toMatchObject({
+      rarLink: "Intake",
+      recruitmentHref: `/hiring-decisions/${first.rarId}?applicantId=${first.id}`,
+    });
+    expect(both.body.source).not.toHaveProperty("applicantProfileId");
     await admin.post("/api/induction/manual").send({ employeeId, cohortId }).expect(409);
   });
 });

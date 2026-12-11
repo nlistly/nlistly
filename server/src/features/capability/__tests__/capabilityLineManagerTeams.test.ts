@@ -142,7 +142,11 @@ describe.skipIf(!url)("live line-manager full-team authority on PostgreSQL and H
       editor = await f.agent("admin");
     for (const [path, denied, restored] of [
       ["disabled", { disabled: true }, { disabled: false }],
-      ["security-role", { securityRole: null }, { securityRole: "user" }],
+      [
+        "security-role",
+        { securityRole: null, expected: { securityRole: "user", specialistAssignments: [] } },
+        { securityRole: "user", expected: { securityRole: null, specialistAssignments: [] } },
+      ],
     ] as const) {
       await editor.patch(`/api/employees/2/${path}`).send(denied).expect(200);
       for (const suffix of ["context", "teams", "teams/80"])

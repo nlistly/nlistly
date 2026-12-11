@@ -1,3 +1,4 @@
+import { createDepartmentScopeReviewBinding } from "../../../http/departmentScopeReview.js";
 import { describe, expect, it } from "vitest";
 import express, { type ErrorRequestHandler, type RequestHandler } from "express";
 import request from "supertest";
@@ -15,7 +16,7 @@ type Predicate = (row: Joined) => boolean;
 function predicateFor(source: string, params: unknown[], rows: Record<string, Row[]>): Predicate {
   const tokens =
     source.match(
-      /"[^"]+"|\$\d+|[(),.=]|\b(?:and|or|in|exists|select|from|where|true|false|1)\b/gi
+      /"[^"]+"|\$\d+|@>|::jsonb|[(),.=]|\b(?:and|or|in|exists|select|from|where|true|false|1)\b/gi
     ) ?? [];
   if (tokens.join("") !== source.replace(/\s+/g, ""))
     throw new Error(`Unsupported predicate: ${source}`);
@@ -62,6 +63,17 @@ function predicateFor(source: string, params: unknown[], rows: Record<string, Ro
       return (row) => rows[table]!.some((entry) => nested({ ...row, [table]: entry }));
     }
     const left = value();
+    if (take("@>")) {
+      const encoded = value()({});
+      expectToken("::jsonb");
+      if (encoded !== JSON.stringify([{ role: "recruiter" }]))
+        throw new Error("Unexpected specialist recruiter filter");
+      return (row) => {
+        const assignments = left(row);
+        if (!Array.isArray(assignments)) throw new Error("Invalid specialist assignment fixture");
+        return assignments.some((assignment) => assignment.role === "recruiter");
+      };
+    }
     if (take("=")) {
       const right = value();
       return (row) => left(row) != null && left(row) === right(row);
@@ -113,6 +125,7 @@ function fixture() {
         firstName,
         lastName,
         securityRole,
+        specialistAssignments: [],
         disabled: Boolean(disabled),
         lineManagerId,
         orgUnitId,
@@ -191,7 +204,17 @@ function optionsApp(
     };
   app.use(
     "/api",
-    organisationRoutes(store, authenticate, authorize, () => username)
+    organisationRoutes(
+      store,
+      authenticate,
+      authorize,
+      () => username,
+      createDepartmentScopeReviewBinding(
+        "fixture-signing-secret",
+        () => username,
+        async () => undefined
+      )
+    )
   );
   const errors: ErrorRequestHandler = (error, _req, res, _next) =>
     res.status(error.status ?? 500).json({ code: error.code });
@@ -303,6 +326,8 @@ describe("contextual organisation options", () => {
     ).toHaveLength(1);
     expect(await store.scope("other")).toEqual({
       actorEmployeeId: 4,
+      baseRole: "recruiter",
+      specialistAssignments: [],
       isAdministrator: false,
       employeeIds: [4],
       orgUnitIds: [],

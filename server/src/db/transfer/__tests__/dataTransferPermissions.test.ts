@@ -1,13 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryDatabase } from "../../../__tests__/fixtures/recruitmentTestDatabase.js";
 import { createDataTransferStore } from "../dataTransfer.js";
-import type { Permission } from "@nlistly/shared";
+import type { Permission, SpecialistAssignment } from "@nlistly/shared";
 
 const policy = vi.hoisted(() => ({ denied: new Set<string>() }));
 vi.mock("@nlistly/shared", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@nlistly/shared")>();
   return {
     ...actual,
+    hasAccessPermission: (
+      role: Parameters<typeof actual.hasAccessPermission>[0],
+      permission: Permission,
+      assignments?: SpecialistAssignment[]
+    ) =>
+      !(role === "admin" && policy.denied.has(permission)) &&
+      actual.hasAccessPermission(role, permission, assignments),
     hasPermission: (role: Parameters<typeof actual.hasPermission>[0], permission: Permission) =>
       !(role === "admin" && policy.denied.has(permission)) &&
       actual.hasPermission(role, permission),

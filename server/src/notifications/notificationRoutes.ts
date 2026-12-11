@@ -119,7 +119,7 @@ export function createNotificationRouter(deps: NotificationRouteDependencies): R
         recipientName: "Alex Example",
         eventName: induction ? "digest" : body.type.replace(/_/g, " "),
         items: induction
-          ? [{ title: "Outstanding induction work — Induction #123", path: "/induction/123" }]
+          ? [{ title: "Outstanding induction work - Induction #123", path: "/induction/123" }]
           : [{ title: "Fictional recruitment action - no personal data", path: "/" }],
         appUrl: deps.services.appUrl,
       });

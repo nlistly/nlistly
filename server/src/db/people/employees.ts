@@ -1,18 +1,30 @@
 import {
+  hasLockedDepartmentGrants,
+  prepareLockedDepartmentScopes,
+  scopeReviewConflict,
+} from "../organisation/organisation.js";
+import {
   currentOperationalScope,
   operationalEmployeePredicate,
   operationalTeamPredicate,
   operationalTransaction,
 } from "../scope/operationalScope.js";
-import { and, asc, eq, isNull, isTable, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, inArray, isNull, isTable, or, sql } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 import * as schema from "../schema.js";
-import { describeAuditDetails } from "@nlistly/shared";
+import {
+  canonicalSpecialistAssignments,
+  describeAuditDetails,
+  hasPermission,
+} from "@nlistly/shared";
 import type {
+  DisciplineLeadOption,
   EmployeeHistoryEntry,
   EmployeeInput,
   EmployeeOptions,
   SecurityRole,
+  SpecialistAssignment,
+  SecurityAccessUpdate,
   ThemeMode,
   ThemeScheme,
 } from "@nlistly/shared";
@@ -45,6 +57,13 @@ import {
   requirePeopleEditor,
 } from "../capability/capabilityExceptions.js";
 import { rejectDirectPrimary } from "../../features/people/employeeInput.js";
+import {
+  isMobilityAppointmentEligible,
+  lockMobilityRoster,
+  requireMobilityChoiceForRestore,
+  writeLockedMobilityDepartments,
+  writeLockedDisciplineLead,
+} from "../capability/capabilityAppointments.js";
 import { CapabilityError } from "../../features/capability/capabilityError.js";
 
 type Database = typeof productionDb;
@@ -123,6 +142,7 @@ export type EmployeeStore = {
         firstName: string;
         lastName: string;
         securityRole: SecurityRole | null;
+        specialistAssignments?: SpecialistAssignment[];
         themeScheme: ThemeScheme;
         themeMode: ThemeMode;
       }
@@ -138,11 +158,13 @@ export type EmployeeStore = {
       }
     | undefined
   >;
+  listDisciplineLeadOptions: () => Promise<DisciplineLeadOption[]>;
   /** Recheck administrator/self-edit authority under employee locks; commit role and audit together. */
   setSecurityRole: (
     employeeId: number,
     securityRole: SecurityRole | null,
-    username: string
+    username: string,
+    accessUpdate?: SecurityAccessUpdate
   ) => Promise<unknown | undefined>;
   /** Share security-role writer locks and recheck self-edit/privilege ceilings before an atomic audit. */
   setDisabled: (
@@ -212,6 +234,8 @@ async function validateEmployeeLocation(tx: Transaction, id: number | null | und
 }
 
 export function createEmployeeStore(db: Database = productionDb): EmployeeStore {
+  const { specialistAssignments: _privateAssignments, ...employeeFields } =
+    getTableColumns(employees);
   return {
     async list() {
       return db
@@ -233,6 +257,9 @@ export function createEmployeeStore(db: Database = productionDb): EmployeeStore 
           roleName: roles.name,
           locationName: locations.name,
           securityRole: employees.securityRole,
+          ...(currentOperationalScope()?.isAdministrator
+            ? { specialistAssignments: employees.specialistAssignments }
+            : {}),
           disabled: employees.disabled,
         })
         .from(employees)
@@ -305,7 +332,10 @@ export function createEmployeeStore(db: Database = productionDb): EmployeeStore 
           changedByEmployeeId: currentOperationalScope()!.actorEmployeeId,
           details: input,
         });
-        const [employee] = await transaction.select().from(employees).where(eq(employees.id, id));
+        const [employee] = await transaction
+          .select(employeeFields)
+          .from(employees)
+          .where(eq(employees.id, id));
         return employee;
       });
     },
@@ -368,14 +398,17 @@ export function createEmployeeStore(db: Database = productionDb): EmployeeStore 
               username,
               "assignment_changed"
             );
-          const [updated] = await transaction.select().from(employees).where(eq(employees.id, id));
+          const [updated] = await transaction
+            .select(employeeFields)
+            .from(employees)
+            .where(eq(employees.id, id));
           await transaction.insert(auditEvents).values({
             entityType: "employee",
             entityId: id,
             action: "updated",
             changedBy: username,
             changedByEmployeeId: currentOperationalScope()!.actorEmployeeId,
-            details: { before: existing, after: updated },
+            details: { before: { ...existing, specialistAssignments: undefined }, after: updated },
           });
           return updated;
         },
@@ -537,7 +570,17 @@ export function createEmployeeStore(db: Database = productionDb): EmployeeStore 
           description,
           changedBy: event.changedBy,
           changedByEmployeeId: event.changedByEmployeeId,
-          details: describeAuditDetails(event.details),
+          details: describeAuditDetails(
+            event.action === "security_role_changed" &&
+              !currentOperationalScope()?.isAdministrator &&
+              event.details &&
+              typeof event.details === "object"
+              ? {
+                  before: (event.details as Record<string, unknown>).before,
+                  after: (event.details as Record<string, unknown>).after,
+                }
+              : event.details
+          ),
         });
       }
 
@@ -590,6 +633,7 @@ export function createEmployeeStore(db: Database = productionDb): EmployeeStore 
           lastName: employees.lastName,
           // Plain text is typed at the boundary; hasPermission denies unknown roles.
           securityRole: sql<SecurityRole | null>`${employees.securityRole}`,
+          specialistAssignments: employees.specialistAssignments,
           themeScheme: sql<ThemeScheme>`${employees.themeScheme}`,
           themeMode: sql<ThemeMode>`${employees.themeMode}`,
         })
@@ -606,7 +650,30 @@ export function createEmployeeStore(db: Database = productionDb): EmployeeStore 
       const { namecode: _storedNamecode, disabled: _disabled, ...profile } = employee;
       return profile;
     },
-    async setSecurityRole(employeeId, securityRole, username) {
+    async listDisciplineLeadOptions() {
+      const rows = await db
+        .select({
+          disciplineId: disciplines.id,
+          name: disciplines.name,
+          leadEmployeeId: disciplines.leadEmployeeId,
+          firstName: employees.firstName,
+          lastName: employees.lastName,
+        })
+        .from(disciplines)
+        .leftJoin(employees, eq(employees.id, disciplines.leadEmployeeId))
+        .orderBy(asc(disciplines.name), asc(disciplines.id));
+      return rows.map(({ firstName, lastName, ...row }) => ({
+        ...row,
+        leadName: firstName === null ? null : `${firstName} ${lastName}`,
+      }));
+    },
+    async setSecurityRole(employeeId, securityRole, username, accessUpdate) {
+      // A supplied prior role is checked again under lock. Without a snapshot,
+      // conservatively take the mutex for any potentially app-enabling write.
+      const lockRoster =
+        accessUpdate?.mobilityCoordinator ||
+        (hasPermission(securityRole, "view:capability") &&
+          (!accessUpdate || !hasPermission(accessUpdate.expected.securityRole, "view:capability")));
       return operationalTransaction(
         db,
         username,
@@ -624,25 +691,171 @@ export function createEmployeeStore(db: Database = productionDb): EmployeeStore 
               "Security administration required"
             );
           requirePeopleEditor(actor, existing);
-          await transaction
-            .update(employees)
-            .set({ securityRole })
-            .where(eq(employees.id, employeeId));
-          await transaction.insert(auditEvents).values({
-            entityType: "employee",
-            entityId: employeeId,
-            action: "security_role_changed",
-            changedBy: username,
-            changedByEmployeeId: currentOperationalScope()!.actorEmployeeId,
-            details: { before: existing.securityRole, after: securityRole },
-          });
+          const priorAssignments = existing.specialistAssignments;
+          if (accessUpdate) {
+            const { expected } = accessUpdate;
+            if (
+              expected.securityRole !== existing.securityRole ||
+              JSON.stringify(canonicalSpecialistAssignments(expected.specialistAssignments)) !==
+                JSON.stringify(canonicalSpecialistAssignments(priorAssignments))
+            )
+              throw new CapabilityError(
+                409,
+                "security_access_conflict",
+                "Employee access changed since you opened the editor. Reload the page and review the current access before trying again."
+              );
+          }
+          const departmentScopes = accessUpdate?.departmentScopes;
+          const applyDepartmentScopes = departmentScopes
+            ? await prepareLockedDepartmentScopes(
+                transaction,
+                employeeId,
+                departmentScopes.selected,
+                username,
+                actor.employeeId,
+                departmentScopes.expected,
+                departmentScopes.review
+              )
+            : undefined;
+          if (
+            !departmentScopes &&
+            securityRole !== existing.securityRole &&
+            hasPermission(securityRole, "view:org") &&
+            (await hasLockedDepartmentGrants(transaction, employeeId))
+          )
+            throw scopeReviewConflict();
+          const mobilityEligible = isMobilityAppointmentEligible(existing, securityRole);
+          if (
+            !accessUpdate?.mobilityCoordinator &&
+            mobilityEligible &&
+            !hasPermission(existing.securityRole as SecurityRole | null, "view:capability")
+          )
+            await requireMobilityChoiceForRestore(transaction, employeeId);
+          const specialistAssignments =
+            securityRole === null ? [] : (accessUpdate?.specialistAssignments ?? priorAssignments);
+          const units = [...new Set(specialistAssignments.flatMap((item) => item.departmentIds))];
+          if (
+            units.length &&
+            (
+              await transaction
+                .select({ id: orgUnits.id })
+                .from(orgUnits)
+                .where(inArray(orgUnits.id, units))
+            ).length !== units.length
+          )
+            throw new CapabilityError(
+              400,
+              "invalid_specialist_department",
+              "Choose existing departments."
+            );
+          if (
+            specialistAssignments.some(
+              (item) =>
+                item.scope === "legacy" &&
+                !priorAssignments.some((old) => old.role === item.role && old.scope === "legacy")
+            )
+          )
+            throw new CapabilityError(
+              400,
+              "invalid_legacy_scope",
+              "Legacy scope can only be retained."
+            );
+          if (accessUpdate?.mobilityCoordinator) {
+            await writeLockedMobilityDepartments(
+              transaction,
+              employeeId,
+              accessUpdate.mobilityCoordinator,
+              mobilityEligible,
+              username,
+              actor.employeeId
+            );
+          }
+          const disciplineLead = accessUpdate?.disciplineLead;
+          if (disciplineLead) {
+            // Every incoming appointment locks this employee first, so no newly held
+            // discipline can appear after this check. Lock matched parents before reviews.
+            const expected = new Map(
+              disciplineLead.expected.map(({ disciplineId, leadEmployeeId }) => [
+                disciplineId,
+                leadEmployeeId,
+              ])
+            );
+            const selected = new Set(disciplineLead.selected);
+            const parents = await transaction
+              .select()
+              .from(disciplines)
+              .where(
+                or(
+                  eq(disciplines.leadEmployeeId, employeeId),
+                  expected.size ? inArray(disciplines.id, [...expected.keys()]) : undefined
+                )
+              )
+              .orderBy(asc(disciplines.id))
+              .for("update");
+            if (
+              parents.length !== expected.size ||
+              parents.some((row) => expected.get(row.id) !== row.leadEmployeeId) ||
+              [...selected].some((id) => !expected.has(id)) ||
+              parents.some((row) => row.leadEmployeeId !== employeeId && !selected.has(row.id))
+            )
+              throw new CapabilityError(
+                409,
+                "discipline_lead_conflict",
+                "Discipline lead assignments changed. Reopen the editor and review the current leads."
+              );
+            if (
+              (existing.securityRole !== null && securityRole === null && selected.size) ||
+              (parents.some((row) => selected.has(row.id) && row.leadEmployeeId !== employeeId) &&
+                (existing.disabled || !hasPermission(securityRole, "view:capability")))
+            )
+              throw new CapabilityError(
+                409,
+                "invalid_appointment",
+                "Select an active app-enabled employee"
+              );
+            for (const parent of parents) {
+              await writeLockedDisciplineLead(
+                transaction,
+                parent,
+                selected.has(parent.id) ? employeeId : null,
+                username,
+                actor.employeeId
+              );
+            }
+          }
+          if (
+            !departmentScopes ||
+            securityRole !== existing.securityRole ||
+            JSON.stringify(canonicalSpecialistAssignments(priorAssignments)) !==
+              JSON.stringify(canonicalSpecialistAssignments(specialistAssignments))
+          ) {
+            await transaction
+              .update(employees)
+              .set({ securityRole, specialistAssignments })
+              .where(eq(employees.id, employeeId));
+            await transaction.insert(auditEvents).values({
+              entityType: "employee",
+              entityId: employeeId,
+              action: "security_role_changed",
+              changedBy: username,
+              changedByEmployeeId: currentOperationalScope()!.actorEmployeeId,
+              details: {
+                before: existing.securityRole,
+                after: securityRole,
+                assignmentsBefore: priorAssignments,
+                assignmentsAfter: specialistAssignments,
+              },
+            });
+          }
+          await applyDepartmentScopes?.();
           const [updated] = await transaction
             .select()
             .from(employees)
             .where(eq(employees.id, employeeId));
           return updated;
         },
-        { isolationLevel: "read committed" }
+        { isolationLevel: "read committed" },
+        lockRoster ? lockMobilityRoster : undefined
       );
     },
     async setDisabled(employeeId, disabled, username) {
@@ -672,7 +885,7 @@ export function createEmployeeStore(db: Database = productionDb): EmployeeStore 
             details: { namecode: existing.namecode },
           });
           const [updated] = await transaction
-            .select()
+            .select(employeeFields)
             .from(employees)
             .where(eq(employees.id, employeeId));
           return updated;
@@ -683,7 +896,10 @@ export function createEmployeeStore(db: Database = productionDb): EmployeeStore 
     async setTheme(employeeId, scheme, mode, username) {
       return operationalTransaction(db, username, "view:org", async (db) => {
         if (currentOperationalScope()?.actorEmployeeId !== employeeId) return undefined;
-        const [existing] = await db.select().from(employees).where(eq(employees.id, employeeId));
+        const [existing] = await db
+          .select(employeeFields)
+          .from(employees)
+          .where(eq(employees.id, employeeId));
         if (!existing) return undefined;
         await db
           .update(employees)
@@ -700,7 +916,10 @@ export function createEmployeeStore(db: Database = productionDb): EmployeeStore 
             after: { themeScheme: scheme, themeMode: mode },
           },
         });
-        const [updated] = await db.select().from(employees).where(eq(employees.id, employeeId));
+        const [updated] = await db
+          .select(employeeFields)
+          .from(employees)
+          .where(eq(employees.id, employeeId));
         return updated;
       });
     },

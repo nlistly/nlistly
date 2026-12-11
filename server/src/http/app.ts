@@ -21,13 +21,18 @@ import type {
   RoomInput,
   SecurityRole,
   SecurityRoleInput,
+  DisciplineLeadUpdate,
   ThemePreferenceInput,
   ThemeScheme,
 } from "@nlistly/shared";
 import {
   APPLICANT_NOTE_MAX_LENGTH,
   canEditEmployee,
-  isSecurityRole,
+  baseSecurityRoles,
+  canonicalSpecialistAssignments,
+  specialistRoles,
+  hasAccessPermission,
+  type SpecialistAssignment,
   checkBookingWindow,
   DEFAULT_TIME_ZONE,
   hasPermission,
@@ -52,12 +57,19 @@ import {
 import { checkDatabase, db } from "../db/index.js";
 import {
   createOrganisationStore,
+  departmentScopesInput,
+  organisationPathId,
   type OrganisationStore,
 } from "../db/organisation/organisation.js";
+import { createDepartmentScopeReviewBinding } from "./departmentScopeReview.js";
 import { organisationRoutes } from "../features/organisation/organisationRoutes.js";
 import { createTeamStore, type TeamStore } from "../db/organisation/teams.js";
 import { teamRoutes } from "../features/organisation/teamRoutes.js";
-import { withOperationalScope } from "../db/scope/operationalScope.js";
+import {
+  currentOperationalScope,
+  withOperationalAction,
+  withOperationalScope,
+} from "../db/scope/operationalScope.js";
 import { createGraduateStore, type GraduateStore } from "../db/graduates/store.js";
 import { graduateRoutes } from "../features/graduates/routes.js";
 import { createInductionStore, type InductionStore } from "../db/induction/store.js";
@@ -65,13 +77,7 @@ import { inductionRoutes } from "../features/induction/routes.js";
 import { inductionAdminRoutes } from "../features/induction/adminRoutes.js";
 import { createRarStore, type RarStore } from "../db/recruitment/rars.js";
 import { validateRarInput } from "../features/recruitment/rarInput.js";
-import {
-  createAdminStore,
-  createCapabilityBenchmarkStore,
-  type CapabilityBenchmarkStore,
-  type AdminStore,
-} from "../db/settings/admin.js";
-import { pathId, invalidInput } from "../features/capability/capabilityInput.js";
+import { createAdminStore, type AdminStore } from "../db/settings/admin.js";
 import { roleClassificationRoutes } from "../features/settings/roleClassificationRoutes.js";
 import {
   ApplicantIdentityError,
@@ -125,6 +131,7 @@ import { capabilityRoutes } from "../features/capability/capabilityRoutes.js";
 import { capabilitySkillsNoStore } from "../features/capability/capabilitySkillsRoutes.js";
 import {
   createCapabilityAppointmentStore,
+  validMobilityDepartments,
   type CapabilityAppointmentStore,
 } from "../db/capability/capabilityAppointments.js";
 import {
@@ -211,7 +218,6 @@ export type AppOptions = {
   rarStore?: RarStore;
   adminStore?: AdminStore;
   teamStore?: TeamStore;
-  capabilityBenchmarkStore?: CapabilityBenchmarkStore;
   applicantStore?: ApplicantStore;
   applicantProfileStore?: ApplicantProfileStore;
   applicantNoteStore?: ApplicantNoteStore;
@@ -320,7 +326,24 @@ export function createApp(options: AppOptions = {}) {
     return (await roleLookup(username)) ?? null;
   };
 
+  const requestAccess = async (request: express.Request) => {
+    const scope = currentOperationalScope();
+    if (options.roleLookup)
+      return {
+        role: await roleForRequest(request),
+        assignments: scope?.specialistAssignments,
+      };
+    if (scope?.baseRole) return { role: scope.baseRole, assignments: scope.specialistAssignments };
+    const employee = await employeeStore.findByNamecode(adminUser(request));
+    return { role: employee?.securityRole ?? null, assignments: employee?.specialistAssignments };
+  };
+  const requestHasPermission = async (request: express.Request, permission: Permission) => {
+    const { role, assignments } = await requestAccess(request);
+    return hasAccessPermission(role, permission, assignments);
+  };
+
   const sessionSecret = process.env.SESSION_SECRET;
+  const signingSecret = sessionSecret ?? "development-only-session-secret";
   const isProdMode: boolean =
     process.env.NODE_ENV === undefined ||
     process.env.NODE_ENV === null ||
@@ -345,7 +368,7 @@ export function createApp(options: AppOptions = {}) {
   app.get("/api/live", (_request, response) => response.json({ status: "alive" }));
   app.use(
     session({
-      secret: sessionSecret ?? "development-only-session-secret",
+      secret: signingSecret,
       store: options.sessionStore ?? new BoundedSessionStore(),
       resave: false,
       saveUninitialized: false,
@@ -444,7 +467,12 @@ export function createApp(options: AppOptions = {}) {
         response.json({
           username,
           displayName: user.displayName ?? user.cn,
-          role: await roleForRequest(request),
+          role: options.roleLookup
+            ? await roleForRequest(request)
+            : (employee?.securityRole ?? null),
+          ...(employee?.specialistAssignments && {
+            specialistAssignments: employee.securityRole ? employee.specialistAssignments : [],
+          }),
           employeeId: employee?.id ?? null,
           firstName: employee?.firstName ?? null,
           lastName: employee?.lastName ?? null,
@@ -480,7 +508,10 @@ export function createApp(options: AppOptions = {}) {
       response.json({
         username,
         displayName: user.displayName ?? user.cn,
-        role: await roleForRequest(request),
+        role: options.roleLookup ? await roleForRequest(request) : (employee?.securityRole ?? null),
+        ...(employee?.specialistAssignments && {
+          specialistAssignments: employee.securityRole ? employee.specialistAssignments : [],
+        }),
         employeeId: employee?.id ?? null,
         firstName: employee?.firstName ?? null,
         lastName: employee?.lastName ?? null,
@@ -505,18 +536,27 @@ export function createApp(options: AppOptions = {}) {
     return user.uid ?? user.sAMAccountName ?? user.cn ?? "unknown";
   };
 
+  const scopeReviewBinding = createDepartmentScopeReviewBinding(
+    signingSecret,
+    adminUser,
+    async (request) => (await employeeStore.findByNamecode(adminUser(request)))?.id
+  );
+
   const requirePermissions =
     (...permissions: Permission[]): RequestHandler =>
     async (request, response, next) => {
       try {
-        const role = await roleForRequest(request);
-        if (!permissions.some((permission) => hasPermission(role, permission))) {
+        const { role, assignments } = await requestAccess(request);
+        const granted = permissions.find((permission) =>
+          hasAccessPermission(role, permission, assignments)
+        );
+        if (!granted) {
           response
             .status(403)
             .json({ error: "You do not have permission to perform this action." });
           return;
         }
-        next();
+        withOperationalAction(granted, next);
       } catch (error) {
         next(error);
       }
@@ -694,7 +734,13 @@ export function createApp(options: AppOptions = {}) {
 
   app.use(
     "/api",
-    organisationRoutes(organisationStore, requireAuthentication, requirePermissions, adminUser)
+    organisationRoutes(
+      organisationStore,
+      requireAuthentication,
+      requirePermissions,
+      adminUser,
+      scopeReviewBinding
+    )
   );
   app.use(
     "/api/teams",
@@ -1026,35 +1072,6 @@ export function createApp(options: AppOptions = {}) {
       requirePermissions("manage:people")
     )
   );
-
-  const benchmarkStore = options.capabilityBenchmarkStore ?? createCapabilityBenchmarkStore();
-  app
-    .route("/api/admin/roles/:id/analytics-benchmark")
-    .all(requireAuthentication, requirePermissions("manage:settings"))
-    .get(async (request, response, next) => {
-      try {
-        if (Object.keys(request.query).length) return invalidInput();
-        response.json(
-          await benchmarkStore.getBenchmark(pathId(request.params.id), adminUser(request))
-        );
-      } catch (error) {
-        next(error);
-      }
-    })
-    .put(async (request, response, next) => {
-      try {
-        if (Object.keys(request.query).length) return invalidInput();
-        response.json(
-          await benchmarkStore.updateBenchmark(
-            pathId(request.params.id),
-            request.body,
-            adminUser(request)
-          )
-        );
-      } catch (error) {
-        next(error);
-      }
-    });
 
   app.post(
     "/api/admin/roles",
@@ -1789,7 +1806,7 @@ export function createApp(options: AppOptions = {}) {
       adminUser,
       (request, { csv, options }) =>
         organisationStore.readSnapshot(adminUser(request), async () => {
-          if (!hasPermission(await roleForRequest(request), "import:workday")) {
+          if (!(await requestHasPermission(request, "import:workday"))) {
             throw new CapabilityError(
               403,
               "import_authority_required",
@@ -2438,6 +2455,19 @@ export function createApp(options: AppOptions = {}) {
   );
 
   app.get(
+    "/api/employees/discipline-lead-options",
+    requireAuthentication,
+    requirePermissions("manage:security"),
+    async (_request, response, next) => {
+      try {
+        response.json(await employeeStore.listDisciplineLeadOptions());
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  app.get(
     "/api/employees",
     requireAuthentication,
     requirePermissions("manage:people"),
@@ -2622,23 +2652,22 @@ export function createApp(options: AppOptions = {}) {
     requirePermissions("manage:security"),
     async (request, response, next) => {
       try {
-        const id = parseId(request.params.id);
-        if (!id) {
-          response.status(400).json({ error: "Invalid employee ID." });
-          return;
-        }
+        const id = organisationPathId(request.params.id);
         const input = validateSecurityRoleInput(request.body);
         if (!input) {
           response.status(400).json({
             error:
-              "A valid security role (user, graduate, recruiter, induction, manager, or admin) is required.",
+              "Provide the expected current access and choose a valid base role and specialist scopes.",
           });
           return;
         }
+        if (input.departmentScopes)
+          await scopeReviewBinding.verify(request, id, input.departmentScopes.review);
         const employee = await employeeStore.setSecurityRole(
           id,
           input.securityRole,
-          adminUser(request)
+          adminUser(request),
+          input
         );
         if (!employee) {
           response.status(404).json({ error: "Employee not found." });
@@ -3268,7 +3297,7 @@ export function createApp(options: AppOptions = {}) {
         response.status(403).json({ error: "App access is required." });
         return;
       }
-      const interviews = hasPermission(role, "manage:interviews")
+      const interviews = (await requestHasPermission(request, "manage:interviews"))
         ? await interviewStore.listAll()
         : await interviewStore.listByPanelMember(employee.id);
       const sorted = interviews.sort((a, b) => {
@@ -3302,7 +3331,7 @@ export function createApp(options: AppOptions = {}) {
         const employee = await employeeStore.findByNamecode(username);
         if (
           !employee ||
-          (!hasPermission(role, "manage:interviews") &&
+          (!(await requestHasPermission(request, "manage:interviews")) &&
             !(await interviewStore.panelMemberIdFor(id, employee.id)))
         ) {
           response.status(404).json({ error: "Interview not found." });
@@ -3872,8 +3901,7 @@ export function createApp(options: AppOptions = {}) {
       const capabilityRequest =
         request.path === "/api/capability" ||
         request.path.startsWith("/api/capability/") ||
-        request.path.toLowerCase().startsWith("/api/data-transfer/historical/") ||
-        /^\/api\/admin\/roles\/[^/]+\/analytics-benchmark$/.test(request.path);
+        request.path.toLowerCase().startsWith("/api/data-transfer/historical/");
       if (
         typeof parserType === "string" &&
         [
@@ -4190,13 +4218,146 @@ function validateApplicantInput(
   };
 }
 
+function accessRecord(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).every((key) => keys.includes(key))
+  );
+}
+
 function validateSecurityRoleInput(value: unknown): SecurityRoleInput | undefined {
-  if (!value || typeof value !== "object") return;
-  const role = (value as Record<string, unknown>).securityRole;
-  // Explicit null revokes app access; it is not an invalid or default user role.
-  if (role === null) return { securityRole: null };
-  if (!isSecurityRole(role)) return;
-  return { securityRole: role };
+  if (
+    !accessRecord(value, [
+      "securityRole",
+      "specialistAssignments",
+      "expected",
+      "disciplineLead",
+      "mobilityCoordinator",
+      "departmentScopes",
+    ])
+  )
+    return;
+  const {
+    securityRole,
+    specialistAssignments,
+    expected,
+    disciplineLead,
+    mobilityCoordinator,
+    departmentScopes,
+  } = value as Record<string, unknown>;
+  const role = baseSecurityRoles.find((candidate) => candidate === securityRole);
+  if (!role && securityRole !== null) return;
+  if (!accessRecord(expected, ["securityRole", "specialistAssignments"])) return;
+  const incumbent = expected as Record<string, unknown>;
+  const expectedRole = baseSecurityRoles.find((candidate) => candidate === incumbent.securityRole);
+  if (!expectedRole && incumbent.securityRole !== null) return;
+  const assignments =
+    specialistAssignments === undefined
+      ? undefined
+      : validateSpecialistAssignments(specialistAssignments);
+  const expectedAssignments = validateSpecialistAssignments(incumbent.specialistAssignments);
+  if (
+    (specialistAssignments !== undefined && !assignments) ||
+    !expectedAssignments ||
+    (!role && assignments?.length) ||
+    (!expectedRole && expectedAssignments.length)
+  )
+    return;
+  const leadUpdate =
+    disciplineLead === undefined ? undefined : validateDisciplineLeadUpdate(disciplineLead);
+  if (
+    disciplineLead !== undefined &&
+    (!leadUpdate || (!role && expectedRole && leadUpdate.selected.length))
+  )
+    return;
+  let mobilityUpdate: SecurityRoleInput["mobilityCoordinator"];
+  if (mobilityCoordinator !== undefined) {
+    if (
+      !mobilityCoordinator ||
+      typeof mobilityCoordinator !== "object" ||
+      Array.isArray(mobilityCoordinator)
+    )
+      return;
+    const command = mobilityCoordinator as Record<string, unknown>;
+    if (
+      Object.keys(command).some((key) => key !== "expected" && key !== "selected") ||
+      !validMobilityDepartments(command.expected) ||
+      !validMobilityDepartments(command.selected)
+    )
+      return;
+    mobilityUpdate = { expected: command.expected, selected: command.selected };
+  }
+  return {
+    securityRole: role ?? null,
+    specialistAssignments: assignments,
+    ...(mobilityUpdate ? { mobilityCoordinator: mobilityUpdate } : {}),
+    ...(departmentScopes === undefined
+      ? {}
+      : { departmentScopes: departmentScopesInput(departmentScopes) }),
+    ...(leadUpdate ? { disciplineLead: leadUpdate } : {}),
+    expected: { securityRole: expectedRole ?? null, specialistAssignments: expectedAssignments },
+  };
+}
+
+function validateDisciplineLeadUpdate(value: unknown): DisciplineLeadUpdate | undefined {
+  if (!accessRecord(value, ["expected", "selected"])) return;
+  const { expected, selected } = value as Record<string, unknown>;
+  if (!Array.isArray(expected) || !Array.isArray(selected)) return;
+  const positive = (id: unknown): id is number =>
+    typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+  const snapshot: DisciplineLeadUpdate["expected"] = [];
+  const ids = new Set<number>();
+  for (const item of expected as unknown[]) {
+    if (!accessRecord(item, ["disciplineId", "leadEmployeeId"])) return;
+    const { disciplineId, leadEmployeeId } = item as Record<string, unknown>;
+    if (
+      !positive(disciplineId) ||
+      ids.has(disciplineId) ||
+      (leadEmployeeId !== null && !positive(leadEmployeeId))
+    )
+      return;
+    ids.add(disciplineId);
+    snapshot.push({ disciplineId, leadEmployeeId });
+  }
+  const selection = (selected as unknown[]).filter(positive);
+  if (
+    selection.length !== selected.length ||
+    new Set(selection).size !== selection.length ||
+    selection.some((id) => !ids.has(id))
+  )
+    return;
+  return { expected: snapshot, selected: selection };
+}
+
+function validateSpecialistAssignments(value: unknown): SpecialistAssignment[] | undefined {
+  if (!Array.isArray(value) || value.length > specialistRoles.length) return;
+  const assignments: SpecialistAssignment[] = [];
+  for (const item of value as unknown[]) {
+    if (!accessRecord(item, ["role", "scope", "departmentIds"])) return;
+    const input = item as Record<string, unknown>;
+    const role = specialistRoles.find((candidate) => candidate === input.role);
+    const scope = input.scope;
+    if (
+      !role ||
+      assignments.some((existing) => existing.role === role) ||
+      (scope !== "organisation" && scope !== "departments" && scope !== "legacy") ||
+      !Array.isArray(input.departmentIds)
+    )
+      return;
+    const departmentIds = (input.departmentIds as unknown[]).filter(
+      (id): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0
+    );
+    if (
+      departmentIds.length !== input.departmentIds.length ||
+      new Set(departmentIds).size !== departmentIds.length ||
+      (scope === "departments" ? departmentIds.length === 0 : departmentIds.length !== 0)
+    )
+      return;
+    assignments.push({ role, scope, departmentIds });
+  }
+  return canonicalSpecialistAssignments(assignments);
 }
 
 function validateThemePreference(value: unknown): ThemePreferenceInput | undefined {

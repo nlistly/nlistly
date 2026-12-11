@@ -2,6 +2,7 @@ import { loadOrganisationScope } from "../organisation/organisation.js";
 import { operationalInterviewPredicate, withOperationalScope } from "../scope/operationalScope.js";
 import { and, eq } from "drizzle-orm";
 import {
+  hasAccessPermission,
   hasPermission,
   isInterviewReviewType,
   type InterviewCalendar,
@@ -90,7 +91,11 @@ export function createInterviewCalendarStore(database = productionDb): Interview
               .innerJoin(employees, eq(interviewPanelMembers.employeeId, employees.id))
               .where(eq(interviewPanelMembers.interviewId, id));
             if (
-              !hasPermission(actor.securityRole as SecurityRole | null, "manage:interviews") &&
+              !hasAccessPermission(
+                actor.securityRole as SecurityRole | null,
+                "manage:interviews",
+                scope.specialistAssignments
+              ) &&
               !members.some((member) => member.employeeId === actor.id)
             )
               return undefined;

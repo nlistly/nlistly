@@ -21,7 +21,6 @@ import {
 } from "../schema.js";
 import { resolveCapabilityActor } from "../../features/capability/capabilityAccess.js";
 import { CapabilityError } from "../../features/capability/capabilityError.js";
-import { readTeamAnalytics } from "./capabilityAnalytics.js";
 import { currentLineManagedTeams } from "./capabilityTeamScope.js";
 type Database = typeof db;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -226,11 +225,9 @@ export function createCapabilityTeamStore(database: Database = db) {
           ) as Record<DevelopmentActionState | "total" | "acceptedTotal", PrivateCountCell>;
           actions.total = cell(actionTotal);
           actions.acceptedTotal = cell(acceptedTotal);
-          const analytics = await readTeamAnalytics(tx, id, asAt, people);
           return {
             team,
             asAt,
-            analytics,
             coverage: {
               activeEmployees: people.length,
               withRole: withRole.length,

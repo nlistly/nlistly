@@ -61,6 +61,7 @@ export async function assignmentActor(connection: Reader, username: string) {
 export function requirePeopleEditor(actor: CapabilityActor, subject: Employee) {
   if (
     actor.employeeId === subject.id ||
+    (actor.securityRole !== "admin" && Boolean(subject.specialistAssignments?.length)) ||
     !canEditEmployee(actor.securityRole, subject.securityRole as SecurityRole | null)
   )
     throw new CapabilityError(

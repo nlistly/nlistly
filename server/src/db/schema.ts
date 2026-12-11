@@ -25,7 +25,7 @@ export { pushSubscriptions, pushDeliveries } from "./pushSchema.js";
 export * from "./inductionSchema.js";
 export * from "./inductionPushSchema.js";
 import type {
-  AnalyticsBenchmarkSetting,
+  SpecialistAssignment,
   AssessmentAnswer,
   AssessmentPhase,
   AssignmentExceptionState,
@@ -118,7 +118,7 @@ export const roles = pgTable(
   ]
 );
 
-/** Owned one-to-one role configuration; revisions retain independent meanings. */
+/** Tracks changes to the competency a role requires. */
 export const roleCapabilitySettings = pgTable(
   "role_capability_settings",
   {
@@ -126,13 +126,13 @@ export const roleCapabilitySettings = pgTable(
       .primaryKey()
       .references(() => roles.id, { onDelete: "restrict" }),
     competencyRequirementRevision: bigint({ mode: "number" }).notNull().default(1),
+    // Retired configuration is retained for existing installations and full custodian backups.
     analyticsBenchmarkFrameworkVersionId: bigint({ mode: "number" }).references(
       (): AnyPgColumn => competencyFrameworkVersions.id,
       { onDelete: "restrict" }
     ),
     analyticsBenchmarkRevision: bigint({ mode: "number" }).notNull().default(1),
     analyticsBenchmarkSettings: jsonb()
-      .$type<AnalyticsBenchmarkSetting[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
   },
@@ -279,6 +279,10 @@ export const employees = pgTable(
     // App authority is independent of job role and directory identity. NULL grants no access.
     // Allowed role tokens are validated by the application, not a SQL CHECK.
     securityRole: varchar({ length: 20 }),
+    specialistAssignments: jsonb()
+      .$type<SpecialistAssignment[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     themeScheme: varchar({ length: 20 }).notNull().default("corporate"),
     themeMode: varchar({ length: 10 }).notNull().default("system"),
     // Disabling preserves employee evidence and independent recruitment history.
@@ -1009,6 +1013,31 @@ export const capabilityMobilityCoordinators = pgTable(
       "capability_mobility_coordinators_unsigned",
       sql`"employeeId" between 0 and 4294967295 and "createdByEmployeeId" between 0 and 4294967295`
     ),
+  ]
+);
+
+export const capabilityMobilityCoordinatorDepartments = pgTable(
+  "capability_mobility_coordinator_departments",
+  {
+    employeeId: bigint({ mode: "number" }).notNull(),
+    orgUnitId: bigint({ mode: "number" }).notNull(),
+  },
+  (table) => [
+    primaryKey({
+      name: "mobility_coordinator_departments_pk",
+      columns: [table.employeeId, table.orgUnitId],
+    }),
+    foreignKey({
+      name: "mobility_coordinator_departments_appointment_fk",
+      columns: [table.employeeId],
+      foreignColumns: [capabilityMobilityCoordinators.employeeId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "mobility_coordinator_departments_unit_fk",
+      columns: [table.orgUnitId],
+      foreignColumns: [orgUnits.id],
+    }).onDelete("restrict"),
+    index("mobility_coordinator_departments_unit_idx").on(table.orgUnitId),
   ]
 );
 

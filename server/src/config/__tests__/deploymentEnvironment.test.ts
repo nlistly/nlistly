@@ -419,6 +419,37 @@ describe("Deployment environment materializer", () => {
 });
 
 describe.runIf(process.env.RUN_DEPLOYMENT_COMPOSE_TESTS === "1")("Actual Compose parser", () => {
+  it.each([
+    { setting: "missing", port: undefined, published: "8080", token: undefined },
+    { setting: "empty", port: "", published: "8080", token: "" },
+    {
+      setting: "supplied",
+      port: "18443",
+      published: "18443",
+      token: "synthetic-operator-supplied-setup-token",
+    },
+  ])("uses the shipped loopback binding and installer token with $setting settings", (settings) => {
+    const directory = scratch();
+    const values = [
+      "NODE_ENV=development",
+      "PORT=4545",
+      ...(settings.port === undefined ? [] : [`PUBLISH_PORT=${settings.port}`]),
+      ...(settings.token === undefined ? [] : [`INSTALLATION_TOKEN=${settings.token}`]),
+    ];
+    writeFileSync(join(directory, ".env"), values.join("\n") + "\n", { mode: 0o600 });
+
+    const service = compose(directory).services.nlistly;
+    expect(service.ports).toEqual([
+      expect.objectContaining({
+        host_ip: "127.0.0.1",
+        published: settings.published,
+        target: 3000,
+      }),
+    ]);
+    assertExact(service.environment, { NODE_ENV: "production", PORT: "3000" });
+    expect(service.environment.INSTALLATION_TOKEN === settings.token).toBe(true);
+  });
+
   it("preserves operator single-quoted native passwords in both dotenv and Compose", () => {
     const directory = scratch();
     const password = "  literal $HOME ${MISSING:?never-expanded} $$ # with spaces  ";
@@ -569,7 +600,7 @@ describe.runIf(process.env.RUN_DEPLOYMENT_COMPOSE_TESTS === "1")("Actual Compose
       EMAIL_SOCKET_TIMEOUT_MS: "33000",
     };
     expect(run(directory, values).status).toBe(0);
-    // Test the serializer separately from the shipped service's token and port overrides.
+    // Isolate serializer round trips from the shipped service's configuration.
     const model = compose(
       directory,
       "services:\n  nlistly:\n    image: fictional/test\n    env_file: .env\n"
@@ -586,9 +617,7 @@ describe.runIf(process.env.RUN_DEPLOYMENT_COMPOSE_TESTS === "1")("Actual Compose
     const actual = composeEnvironment(model);
     assertExact(actual, { ...values, NODE_ENV: "production", PORT: "3000" });
     const shipped = compose(directory);
-    expect(shipped.services.nlistly.ports.map((port) => [port.published, port.target])).toEqual([
-      ["8080", 3000],
-    ]);
+    assertExact(composeEnvironment(shipped), { INSTALLATION_TOKEN: literal });
     const config = readEmailConfig(actual);
     expect(config.mode).toBe("live");
     expect(config.certificate?.privateKey === values.EMAIL_CERTIFICATE_PRIVATE_KEY).toBe(true);

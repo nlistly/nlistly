@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import {
   roleOrder,
   type EmailEventType,
@@ -85,15 +85,21 @@ async function recipients(
     .where(
       and(
         eq(employees.disabled, false),
-        inArray(
-          employees.securityRole,
-          type === "induction_work"
-            ? ["induction", "manager", "admin"]
-            : roleOrder.filter((role) =>
-                role === "induction"
-                  ? notificationMinimumRole[type] === "user"
-                  : roleOrder.indexOf(role) >= roleOrder.indexOf(notificationMinimumRole[type])
-              )
+        inArray(employees.securityRole, roleOrder),
+        or(
+          inArray(
+            employees.securityRole,
+            type === "induction_work"
+              ? ["induction", "manager", "admin"]
+              : roleOrder.filter((role) =>
+                  role === "induction"
+                    ? notificationMinimumRole[type] === "user"
+                    : roleOrder.indexOf(role) >= roleOrder.indexOf(notificationMinimumRole[type])
+                )
+          ),
+          type === "induction_work" || notificationMinimumRole[type] === "recruiter"
+            ? sql`${employees.specialistAssignments} @> ${JSON.stringify([{ role: type === "induction_work" ? "induction" : "recruiter" }])}::jsonb`
+            : undefined
         ),
         type === "induction_work"
           ? sql`not exists (select 1 from ${inductionEmailPreferences}
@@ -117,7 +123,7 @@ const digestWorkAreas: Record<EmailEventType, EmailRenderItem> = {
 };
 const totalRows = () => sql<number>`count(*) over ()`.mapWith(Number);
 const inductionItem = (id: number): EmailRenderItem => ({
-  title: `Outstanding induction work — Induction #${id}`,
+  title: `Outstanding induction work - Induction #${id}`,
   path: `/induction/${id}`,
 });
 function inductionItems(

@@ -460,8 +460,8 @@ describe.skipIf(!explicitUrl)("capability persistence on owned PostgreSQL 18", (
     await blocker.query("BEGIN");
     await blocker.query("SELECT pg_advisory_xact_lock(730031,2)");
     const operations = Promise.allSettled([
-      store.replaceMobilityCoordinators([3], "admin"),
-      store.replaceMobilityCoordinators([6], "adminb"),
+      store.replaceMobilityCoordinators([{ employeeId: 3, departmentIds: [1] }], "admin"),
+      store.replaceMobilityCoordinators([{ employeeId: 6, departmentIds: [1] }], "adminb"),
     ]);
     try {
       await waiters(2, "advisory");
@@ -478,7 +478,7 @@ describe.skipIf(!explicitUrl)("capability persistence on owned PostgreSQL 18", (
       (await database.select().from(schema.auditEvents)).filter(
         (row) => row.action === "mobility_coordinators_changed"
       )
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 
   it("persists native development and mobility identities without widening owner/participant/coordinator privacy", async () => {
@@ -549,7 +549,10 @@ describe.skipIf(!explicitUrl)("capability persistence on owned PostgreSQL 18", (
     expect(typeof interest.id).toBe("number");
     expect(await mobility.listInterests("reviewer")).toEqual([]);
     await expect(mobility.listInterests("lead", "inbox")).rejects.toMatchObject({ status: 404 });
-    await createCapabilityAppointmentStore(database).replaceMobilityCoordinators([6], "admin");
+    await createCapabilityAppointmentStore(database).replaceMobilityCoordinators(
+      [{ employeeId: 6, departmentIds: [1] }],
+      "admin"
+    );
     expect((await mobility.listInterests("replacement", "inbox")).map((row) => row.id)).toEqual([
       interest.id,
     ]);

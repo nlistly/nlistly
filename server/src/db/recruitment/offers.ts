@@ -5,9 +5,7 @@ import {
   HIRED_STATE,
   OFFER_STATE,
   REJECTED_OFFER_STATE,
-  canRecordOfferOutcome,
   isCalendarDate,
-  type SecurityRole,
   type OfferDetails,
   type OfferEventInput,
 } from "@nlistly/shared";
@@ -83,159 +81,156 @@ export function createOfferStore(database = productionDb): OfferStore {
       };
     },
     async record(id, input, username) {
-      await operationalTransaction(database, username, "manage:applicants", async (tx) => {
-        const [identity] = await tx
-          .select({ rarId: rarApplicants.rarId })
-          .from(rarApplicants)
-          .where(and(eq(rarApplicants.id, id), operationalApplicationPredicate()));
-        if (!identity) throw new CapabilityError(404, "offer_not_found", "Offer not found.");
-        const [rar] = await tx
-          .select({ id: rars.id, orgUnitId: rars.orgUnitId })
-          .from(rars)
-          .where(and(eq(rars.id, identity.rarId), operationalRarPredicate()))
-          .for("update");
-        if (!rar) throw new CapabilityError(404, "offer_not_found", "Offer not found.");
-        const [application] = await tx
-          .select()
-          .from(rarApplicants)
-          .where(and(eq(rarApplicants.id, id), operationalApplicationPredicate()))
-          .for("update");
-        if (!application) throw new CapabilityError(404, "offer_not_found", "Offer not found.");
-        const actor = currentOperationalScope()!.actorEmployeeId;
-        const [employee] = await tx
-          .select({ role: employees.securityRole })
-          .from(employees)
-          .where(eq(employees.id, actor));
-        if (
-          input.kind !== "message" &&
-          !canRecordOfferOutcome(employee?.role as SecurityRole | null)
-        ) {
-          throw new CapabilityError(
-            403,
-            "offer_outcome_denied",
-            "Only recruiters can record candidate responses. Managers can discuss terms."
-          );
-        }
-        if (input.kind === "accepted") {
-          if (!isCalendarDate(input.plannedEmploymentStartDate))
+      await operationalTransaction(
+        database,
+        username,
+        input.kind === "message" ? "manage:applicants" : "manage:offer-outcomes",
+        async (tx) => {
+          const [identity] = await tx
+            .select({ rarId: rarApplicants.rarId })
+            .from(rarApplicants)
+            .where(and(eq(rarApplicants.id, id), operationalApplicationPredicate()));
+          if (!identity) throw new CapabilityError(404, "offer_not_found", "Offer not found.");
+          const [rar] = await tx
+            .select({ id: rars.id, orgUnitId: rars.orgUnitId })
+            .from(rars)
+            .where(and(eq(rars.id, identity.rarId), operationalRarPredicate()))
+            .for("update");
+          if (!rar) throw new CapabilityError(404, "offer_not_found", "Offer not found.");
+          const [application] = await tx
+            .select()
+            .from(rarApplicants)
+            .where(and(eq(rarApplicants.id, id), operationalApplicationPredicate()))
+            .for("update");
+          if (!application) throw new CapabilityError(404, "offer_not_found", "Offer not found.");
+          const actor = currentOperationalScope()!.actorEmployeeId;
+          if (input.kind === "accepted") {
+            if (!isCalendarDate(input.plannedEmploymentStartDate))
+              throw new CapabilityError(
+                400,
+                "invalid_employment_start_date",
+                "Enter a valid employment start date (YYYY-MM-DD)."
+              );
+          } else if (Object.hasOwn(input, "plannedEmploymentStartDate")) {
             throw new CapabilityError(
               400,
-              "invalid_employment_start_date",
-              "Enter a valid employment start date (YYYY-MM-DD)."
+              "unexpected_employment_start_date",
+              "Employment start date is only allowed for acceptance."
             );
-        } else if (Object.hasOwn(input, "plannedEmploymentStartDate")) {
-          throw new CapabilityError(
-            400,
-            "unexpected_employment_start_date",
-            "Employment start date is only allowed for acceptance."
-          );
-        }
-        const [retry] = await tx
-          .select()
-          .from(offerEvents)
-          .where(
-            and(
-              eq(offerEvents.rarApplicantId, id),
-              eq(offerEvents.employeeId, actor),
-              eq(offerEvents.requestId, input.requestId)
-            )
-          );
-        if (retry) {
-          let matches = retry.kind === input.kind && retry.body === input.body;
-          if (matches && input.kind === "accepted") {
-            // A run's employment date can be edited independently after acceptance.
-            const [original] = await tx
-              .select({
-                date: sql<string | null>`${auditEvents.details}->>'plannedEmploymentStartDate'`,
-              })
-              .from(auditEvents)
-              .where(
-                and(
-                  eq(auditEvents.entityType, "rar_applicant"),
-                  eq(auditEvents.entityId, id),
-                  eq(auditEvents.action, "workflow_state_changed"),
-                  sql`${auditEvents.details}->>'source' = 'offer'`,
-                  sql`${auditEvents.details}->>'kind' = 'accepted'`,
-                  sql`${auditEvents.details}->>'offerEventId' = ${String(retry.id)}`
-                )
-              );
-            matches = original?.date === input.plannedEmploymentStartDate;
           }
-          if (!matches)
+          const [retry] = await tx
+            .select()
+            .from(offerEvents)
+            .where(
+              and(
+                eq(offerEvents.rarApplicantId, id),
+                eq(offerEvents.employeeId, actor),
+                eq(offerEvents.requestId, input.requestId)
+              )
+            );
+          if (retry) {
+            let matches = retry.kind === input.kind && retry.body === input.body;
+            if (matches && input.kind === "accepted") {
+              // A run's employment date can be edited independently after acceptance.
+              const [original] = await tx
+                .select({
+                  date: sql<string | null>`${auditEvents.details}->>'plannedEmploymentStartDate'`,
+                })
+                .from(auditEvents)
+                .where(
+                  and(
+                    eq(auditEvents.entityType, "rar_applicant"),
+                    eq(auditEvents.entityId, id),
+                    eq(auditEvents.action, "workflow_state_changed"),
+                    sql`${auditEvents.details}->>'source' = 'offer'`,
+                    sql`${auditEvents.details}->>'kind' = 'accepted'`,
+                    sql`${auditEvents.details}->>'offerEventId' = ${String(retry.id)}`
+                  )
+                );
+              matches = original?.date === input.plannedEmploymentStartDate;
+            }
+            if (!matches)
+              throw new CapabilityError(
+                409,
+                "offer_retry_conflict",
+                "This retry ID belongs to another update."
+              );
+            return;
+          }
+          const [stage] = await tx
+            .select()
+            .from(workflowStates)
+            .where(eq(workflowStates.id, application.workflowStateId))
+            .for("share");
+          if (stage?.name !== OFFER_STATE)
             throw new CapabilityError(
               409,
-              "offer_retry_conflict",
-              "This retry ID belongs to another update."
+              "offer_closed",
+              "This applicant is no longer at Offer. Reload before making another change."
             );
-          return;
+          const targetName =
+            input.kind === "accepted"
+              ? HIRED_STATE
+              : input.kind === "declined"
+                ? REJECTED_OFFER_STATE
+                : OFFER_STATE;
+          const [target] = await tx
+            .select()
+            .from(workflowStates)
+            .where(eq(workflowStates.name, targetName))
+            .for("share");
+          if (!target)
+            throw new CapabilityError(
+              409,
+              "offer_stage_missing",
+              "The required workflow stage is missing."
+            );
+          if (targetName !== OFFER_STATE)
+            await tx
+              .update(rarApplicants)
+              .set({ workflowStateId: target.id })
+              .where(eq(rarApplicants.id, id));
+          const [event] = await tx
+            .insert(offerEvents)
+            .values({
+              rarApplicantId: id,
+              employeeId: actor,
+              kind: input.kind,
+              body: input.body,
+              requestId: input.requestId,
+            })
+            .returning({ id: offerEvents.id });
+          if (input.kind === "accepted") {
+            await createFromAcceptedOffer(
+              tx,
+              id,
+              actor,
+              username,
+              input.plannedEmploymentStartDate
+            );
+            await createGraduateFromAcceptedOffer(tx, rar, id, actor, username);
+          }
+          await tx.insert(auditEvents).values({
+            entityType: "rar_applicant",
+            entityId: id,
+            action: targetName === OFFER_STATE ? "offer_updated" : "workflow_state_changed",
+            changedBy: username,
+            changedByEmployeeId: actor,
+            details: {
+              before: { workflowState: OFFER_STATE },
+              after: { workflowState: target.name },
+              source: "offer",
+              kind: input.kind,
+              ...(input.kind === "accepted"
+                ? {
+                    offerEventId: event.id,
+                    plannedEmploymentStartDate: input.plannedEmploymentStartDate,
+                  }
+                : {}),
+            },
+          });
         }
-        const [stage] = await tx
-          .select()
-          .from(workflowStates)
-          .where(eq(workflowStates.id, application.workflowStateId))
-          .for("share");
-        if (stage?.name !== OFFER_STATE)
-          throw new CapabilityError(
-            409,
-            "offer_closed",
-            "This applicant is no longer at Offer. Reload before making another change."
-          );
-        const targetName =
-          input.kind === "accepted"
-            ? HIRED_STATE
-            : input.kind === "declined"
-              ? REJECTED_OFFER_STATE
-              : OFFER_STATE;
-        const [target] = await tx
-          .select()
-          .from(workflowStates)
-          .where(eq(workflowStates.name, targetName))
-          .for("share");
-        if (!target)
-          throw new CapabilityError(
-            409,
-            "offer_stage_missing",
-            "The required workflow stage is missing."
-          );
-        if (targetName !== OFFER_STATE)
-          await tx
-            .update(rarApplicants)
-            .set({ workflowStateId: target.id })
-            .where(eq(rarApplicants.id, id));
-        const [event] = await tx
-          .insert(offerEvents)
-          .values({
-            rarApplicantId: id,
-            employeeId: actor,
-            kind: input.kind,
-            body: input.body,
-            requestId: input.requestId,
-          })
-          .returning({ id: offerEvents.id });
-        if (input.kind === "accepted") {
-          await createFromAcceptedOffer(tx, id, actor, username, input.plannedEmploymentStartDate);
-          await createGraduateFromAcceptedOffer(tx, rar, id, actor, username);
-        }
-        await tx.insert(auditEvents).values({
-          entityType: "rar_applicant",
-          entityId: id,
-          action: targetName === OFFER_STATE ? "offer_updated" : "workflow_state_changed",
-          changedBy: username,
-          changedByEmployeeId: actor,
-          details: {
-            before: { workflowState: OFFER_STATE },
-            after: { workflowState: target.name },
-            source: "offer",
-            kind: input.kind,
-            ...(input.kind === "accepted"
-              ? {
-                  offerEventId: event.id,
-                  plannedEmploymentStartDate: input.plannedEmploymentStartDate,
-                }
-              : {}),
-          },
-        });
-      });
+      );
     },
     async markRead(id, eventId, username) {
       await operationalTransaction(database, username, "manage:applicants", async (tx) => {

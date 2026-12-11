@@ -4,6 +4,7 @@ import {
   operationalProfilePredicate,
   operationalRarPredicate,
   operationalTransaction,
+  withOperationalAction,
 } from "../scope/operationalScope.js";
 import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import type {
@@ -247,7 +248,13 @@ async function changeOneWorkflowState(
       .select({ role: employees.securityRole })
       .from(employees)
       .where(eq(employees.id, currentOperationalScope()!.actorEmployeeId));
-    if (!canSelectForOffer(actor?.role as SecurityRole | null))
+    const [eligible] = await withOperationalAction("manage:review-decisions", () =>
+      db
+        .select({ id: rarApplicants.id })
+        .from(rarApplicants)
+        .where(and(eq(rarApplicants.id, existing.id), operationalApplicationPredicate()))
+    );
+    if (!eligible || !canSelectForOffer(actor?.role as SecurityRole | null))
       throw new CapabilityError(
         403,
         "offer_selection_denied",

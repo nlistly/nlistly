@@ -1,15 +1,18 @@
-import { and, eq, getTableColumns, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
-  hasPermission,
-  roleOrder,
+  hasAccessPermission,
+  type OrgScopeSnapshot,
   type GraduateEnrolmentItem,
   type GraduatePlacementReminder,
   type GraduateWorkspace,
 } from "@nlistly/shared";
 import type { Database, Tx } from "../induction/common.js";
 import * as s from "../schema.js";
+import { graduateDepartment } from "./common.js";
 import { currentOperationalScope } from "../scope/operationalScope.js";
+import { loadOrganisationScope } from "../organisation/organisation.js";
+import { CapabilityError } from "../../features/capability/capabilityError.js";
 import {
   graduateCohortAssignmentRecorded,
   graduateInductionMatch,
@@ -22,20 +25,39 @@ const r = s.graduateRotations;
 const t = s.graduateTemplates;
 const e = s.employees;
 const p = s.applicantProfiles;
-const graduateRoles = roleOrder.filter((role) => hasPermission(role, "manage:graduates"));
-const operator = alias(e, "graduate_operator");
-const homeGraduateAccess = (actor: number) => sql`exists (
-  select 1 from ${e} as ${operator}
-  where ${and(
-    eq(operator.id, actor),
-    eq(operator.disabled, false),
-    ne(operator.namecode, ""),
-    inArray(operator.securityRole, graduateRoles)
-  )}
-)`;
+async function readWithGraduateScope<T>(
+  reader: Database,
+  actor: number,
+  read: (tx: Tx, scope: OrgScopeSnapshot) => Promise<T[]>
+): Promise<T[]> {
+  if (currentOperationalScope()?.actorEmployeeId !== actor) return [];
+  return reader.transaction(
+    async (tx) => {
+      const [employee] = await tx
+        .select({ namecode: e.namecode })
+        .from(e)
+        .where(and(eq(e.id, actor), eq(e.disabled, false)));
+      if (!employee?.namecode) return [];
+      let scope: OrgScopeSnapshot;
+      try {
+        scope = await loadOrganisationScope(tx, employee.namecode);
+      } catch (error) {
+        if (error instanceof CapabilityError && error.status === 403) return [];
+        throw error;
+      }
+      if (
+        scope.actorEmployeeId !== actor ||
+        !hasAccessPermission(scope.baseRole, "manage:graduates", scope.specialistAssignments)
+      )
+        return [];
+      return read(tx, scope);
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" }
+  );
+}
 const name = (first: string, last: string) => `${first} ${last}`.trim();
 
-function currentInductionMembership(reader: Database | Tx) {
+function currentInductionMembership(reader: Tx) {
   const induction = s.inductions;
   const cohort = s.inductionCohorts;
   // The display and assignment use the same source identity and run precedence.
@@ -55,9 +77,10 @@ function currentInductionMembership(reader: Database | Tx) {
 
 export async function readGraduateWorkspace(
   tx: Tx,
-  administrator: boolean,
+  scope: OrgScopeSnapshot,
   now = new Date()
 ): Promise<GraduateWorkspace> {
+  const administrator = scope.isAdministrator;
   const manual = alias(e, "graduate_manual_employee");
   const linked = alias(e, "graduate_linked_employee");
   const inductionMembership = currentInductionMembership(tx);
@@ -66,6 +89,7 @@ export async function readGraduateWorkspace(
       id: g.id,
       inductionCohortName: inductionMembership.cohortName,
       inductionLifecycle: inductionMembership.lifecycle,
+
       inductionAssignmentRecorded: graduateCohortAssignmentRecorded(g.id),
       programmeOrgUnitId: g.programmeOrgUnitId,
       templateName: g.templateName,
@@ -94,6 +118,7 @@ export async function readGraduateWorkspace(
     .leftJoin(manual, eq(manual.id, g.sourceEmployeeId))
     .leftJoin(linked, eq(linked.id, p.employeeId))
     .leftJoinLateral(inductionMembership, sql`true`)
+    .where(graduateDepartment(g.programmeOrgUnitId, scope))
     .orderBy(g.id);
   const people = await tx
     .select({
@@ -104,7 +129,7 @@ export async function readGraduateWorkspace(
       namecode: e.namecode,
     })
     .from(e)
-    .where(eq(e.disabled, false))
+    .where(and(eq(e.disabled, false), graduateDepartment(e.orgUnitId, scope)))
     .orderBy(e.lastName, e.firstName, e.id);
   const rotations = await tx
     .select({
@@ -114,10 +139,12 @@ export async function readGraduateWorkspace(
       leadNamecode: e.namecode,
     })
     .from(r)
+    .innerJoin(g, eq(g.id, r.graduateId))
+    .where(graduateDepartment(g.programmeOrgUnitId, scope))
     .leftJoin(e, eq(e.id, r.leadId))
     .orderBy(r.graduateId, r.position);
   const due = new Map(
-    (await listPlacementReminders(tx, now)).map((row) => [row.graduateId, row.rotationId])
+    (await listPlacementReminders(tx, now, scope)).map((row) => [row.graduateId, row.rotationId])
   );
   const rotationsByGraduate = new Map<
     number,
@@ -144,7 +171,9 @@ export async function readGraduateWorkspace(
   const templates = await tx
     .select()
     .from(t)
-    .where(administrator ? undefined : eq(t.enabled, true))
+    .where(
+      and(administrator ? undefined : eq(t.enabled, true), graduateDepartment(t.orgUnitId, scope))
+    )
     .orderBy(t.name, t.id);
   const teams = await tx
     .select({
@@ -155,6 +184,7 @@ export async function readGraduateWorkspace(
     })
     .from(s.teams)
     .innerJoin(s.orgUnits, eq(s.teams.orgUnitId, s.orgUnits.id))
+    .where(graduateDepartment(s.teams.orgUnitId, scope))
     .orderBy(s.orgUnits.name, s.teams.name, s.teams.id);
   const cohorts = await tx
     .select({ id: s.inductionCohorts.id, name: s.inductionCohorts.name })
@@ -162,7 +192,8 @@ export async function readGraduateWorkspace(
     .orderBy(s.inductionCohorts.name, s.inductionCohorts.id);
   const departments = await tx
     .select({ id: s.orgUnits.id, name: s.orgUnits.name })
-    .from(s.orgUnits);
+    .from(s.orgUnits)
+    .where(graduateDepartment(s.orgUnits.id, scope));
   return {
     departments,
     canConfigureTemplates: administrator,
@@ -222,7 +253,7 @@ export async function readGraduateWorkspace(
 async function listPlacementReminders(
   reader: Database | Tx,
   now: Date,
-  homeActor?: number,
+  scope?: OrgScopeSnapshot,
   kind: "unassigned" | "upcoming" = "unassigned"
 ): Promise<GraduatePlacementReminder[]> {
   const earlier = alias(r, "earlier_unstarted");
@@ -254,7 +285,7 @@ async function listPlacementReminders(
         where ${earlier.graduateId} = ${r.graduateId}
           and ${earlier.position} < ${r.position}
           and ${earlier.startedAt} is null)`,
-        homeActor === undefined ? undefined : homeGraduateAccess(homeActor)
+        scope && graduateDepartment(g.programmeOrgUnitId, scope)
       )
     )
     .orderBy(r.startsOn, g.id);
@@ -267,16 +298,22 @@ export function listHomeGraduatePlacementReminders(
   now: Date,
   kind: "unassigned" | "upcoming" = "unassigned"
 ) {
-  return currentOperationalScope()?.actorEmployeeId === actor
-    ? listPlacementReminders(reader, now, actor, kind)
-    : Promise.resolve([]);
+  return readWithGraduateScope(reader, actor, (tx, scope) =>
+    listPlacementReminders(tx, now, scope, kind)
+  );
 }
 
-export async function listHomeGraduateEnrolments(
+export function listHomeGraduateEnrolments(
   reader: Database,
   actor: number
 ): Promise<GraduateEnrolmentItem[]> {
-  if (currentOperationalScope()?.actorEmployeeId !== actor) return [];
+  return readWithGraduateScope(reader, actor, listGraduateEnrolments);
+}
+
+async function listGraduateEnrolments(
+  reader: Tx,
+  scope: OrgScopeSnapshot
+): Promise<GraduateEnrolmentItem[]> {
   const manual = alias(e, "graduate_manual_employee");
   const linked = alias(e, "graduate_linked_employee");
   const induction = currentInductionMembership(reader);
@@ -291,6 +328,7 @@ export async function listHomeGraduateEnrolments(
         ${linked.id} is null or ${linked.disabled} or
         (${g.workforceEmployeeId} is not null and ${g.workforceEmployeeId} <> ${linked.id}))`,
       lifecycle: induction.lifecycle,
+
       assigned: sql<boolean>`${induction.cohortId} is not null`,
       assignmentRecorded: graduateCohortAssignmentRecorded(g.id),
       activeEmployee: sql<boolean>`${manual.disabled} is false`,
@@ -304,7 +342,7 @@ export async function listHomeGraduateEnrolments(
     .leftJoinLateral(induction, sql`true`)
     .where(
       and(
-        homeGraduateAccess(actor),
+        graduateDepartment(g.programmeOrgUnitId, scope),
         isNull(g.placedAt),
         isNull(g.withdrawnAt),
         or(isNotNull(g.sourceApplicationId), eq(manual.disabled, false))

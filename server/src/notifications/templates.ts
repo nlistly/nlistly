@@ -176,7 +176,7 @@ export function renderEmail(
         ...context.overflowLinks.map((item) =>
           toLink({
             ...item,
-            title: `${item.title} — ${hidden} more item(s) across the linked work areas`,
+            title: `${item.title} - ${hidden} more item(s) across the linked work areas`,
           })
         )
       );

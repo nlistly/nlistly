@@ -7,6 +7,7 @@ import {
   type CapabilityContext,
   type CapabilityEmployeeChoice,
   type SecurityRole,
+  type MobilityCoordinatorUpdate,
 } from "@nlistly/shared";
 import { alias } from "drizzle-orm/pg-core";
 import { resolveCapabilityActor } from "../../features/capability/capabilityAccess.js";
@@ -15,6 +16,8 @@ import { db } from "../index.js";
 import {
   auditEvents,
   capabilityMobilityCoordinators,
+  capabilityMobilityCoordinatorDepartments as mobilityDepartments,
+  orgUnits,
   capabilityScaleVersions,
   competencies,
   competencyAssessments,
@@ -37,6 +40,18 @@ const identityColumns = {
 const invalidAppointment = () =>
   new CapabilityError(409, "invalid_appointment", "Select an active app-enabled employee");
 
+export function isMobilityAppointmentEligible(
+  person: { namecode: string | null; disabled: boolean },
+  securityRole: SecurityRole | null
+): boolean {
+  return Boolean(
+    !person.disabled &&
+    person.namecode &&
+    person.namecode === person.namecode.trim() &&
+    hasPermission(securityRole, "view:capability")
+  );
+}
+
 export type CapabilityAppointmentStore = {
   resolveActor: (username: string | null) => Promise<CapabilityActor>;
   /** Read scopes only. Mutations must recheck their scope under transaction locks. */
@@ -50,9 +65,14 @@ export type CapabilityAppointmentStore = {
   replaceDisciplineLead: (
     disciplineId: number,
     employeeId: number | null,
+    username: string,
+    expectedLeadEmployeeId?: number | null
+  ) => Promise<void>;
+  /** Used by fixtures; the HTTP editor compares and updates one explicit department set. */
+  replaceMobilityCoordinators: (
+    assignments: readonly { employeeId: number; departmentIds: number[] }[],
     username: string
   ) => Promise<void>;
-  replaceMobilityCoordinators: (employeeIds: readonly number[], username: string) => Promise<void>;
 };
 
 async function actorFrom(connection: Reader, username: string | null): Promise<CapabilityActor> {
@@ -93,17 +113,208 @@ async function lockCandidates(transaction: Transaction, username: string, ids: r
     rows.find((row) => row.id === actor.employeeId)
   );
   requireSettings(lockedActor);
-  for (const id of ids) {
-    const row = rows.find((employee) => employee.id === id);
-    if (!row || row.disabled || !hasPermission(row.securityRole, "view:capability"))
-      throw invalidAppointment();
-  }
-  return lockedActor;
+  return { actor: lockedActor, rows };
 }
 
-async function configuration(connection: Reader): Promise<CapabilityAppointments> {
+/** The caller has locked the actor, incoming employee (if any) and discipline first. */
+export async function writeLockedDisciplineLead(
+  transaction: Transaction,
+  discipline: Pick<typeof disciplines.$inferSelect, "id" | "leadEmployeeId">,
+  employeeId: number | null,
+  username: string,
+  actorEmployeeId: number
+) {
+  const disciplineId = discipline.id;
+  if (discipline.leadEmployeeId === employeeId) return;
+  await transaction
+    .update(disciplines)
+    .set({ leadEmployeeId: employeeId })
+    .where(eq(disciplines.id, disciplineId));
+  const openReviews = await transaction
+    .select({
+      id: competencyReviews.id,
+      approverEmployeeId: competencyReviews.approverEmployeeId,
+    })
+    .from(competencyReviews)
+    .innerJoin(competencies, eq(competencyReviews.competencyId, competencies.id))
+    .where(
+      and(
+        eq(competencies.disciplineId, disciplineId),
+        inArray(competencyReviews.state, ["draft", "self_submitted", "reviewer_submitted"])
+      )
+    )
+    .orderBy(asc(competencyReviews.id))
+    .for("update", { of: competencyReviews });
+  for (const review of openReviews) {
+    if (review.approverEmployeeId === employeeId) continue;
+    // Retain the outgoing lead's private work, but never transfer it or
+    // let an earlier appointment's draft become a new lead's assessment.
+    await transaction
+      .update(competencyAssessments)
+      .set({
+        supersededAt: new Date(),
+        updatedAt: new Date(),
+        version: sql`${competencyAssessments.version} + 1`,
+      })
+      .where(
+        and(
+          eq(competencyAssessments.reviewId, review.id),
+          eq(competencyAssessments.phase, "approver"),
+          isNull(competencyAssessments.submittedAt),
+          isNull(competencyAssessments.supersededAt)
+        )
+      );
+    await transaction
+      .update(competencyReviews)
+      .set({
+        approverEmployeeId: employeeId,
+        updatedAt: new Date(),
+        version: sql`${competencyReviews.version} + 1`,
+      })
+      .where(eq(competencyReviews.id, review.id));
+    await transaction.insert(auditEvents).values({
+      entityType: "competency_review",
+      entityId: review.id,
+      action: "review_approver_rebound",
+      changedBy: username,
+      changedByEmployeeId: actorEmployeeId,
+      details: { before: review.approverEmployeeId, after: employeeId },
+    });
+  }
+  await transaction.insert(auditEvents).values({
+    entityType: "discipline",
+    entityId: disciplineId,
+    action: "discipline_lead_changed",
+    changedBy: username,
+    changedByEmployeeId: actorEmployeeId,
+    details: { before: discipline.leadEmployeeId, after: employeeId },
+  });
+}
+
+/** Both roster writers take the mutex before acquiring ANY employee locks.
+ * Order: roster mutex → operational authority/ordered employees → roster rows. */
+export async function lockMobilityRoster(tx: Transaction): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(730031, 2)`);
+}
+
+const mobilityConflict = (message: string) =>
+  new CapabilityError(409, "mobility_coordinator_conflict", message);
+
+export function validMobilityDepartments(ids: unknown): ids is number[] {
+  return (
+    Array.isArray(ids) &&
+    ids.every((id) => Number.isSafeInteger(id) && id > 0) &&
+    new Set(ids).size === ids.length
+  );
+}
+
+/** The caller holds the roster mutex and employee locks before checking restoration. */
+export async function requireMobilityChoiceForRestore(tx: Transaction, employeeId: number) {
+  const [coverage] = await tx
+    .select({ id: mobilityDepartments.orgUnitId })
+    .from(mobilityDepartments)
+    .where(eq(mobilityDepartments.employeeId, employeeId))
+    .limit(1);
+  if (coverage)
+    throw mobilityConflict(
+      "Reopen the editor and review the current Mobility Coordinator departments before restoring app access."
+    );
+}
+
+async function currentMobilityDepartments(tx: Transaction, employeeId: number) {
+  const rows = await tx
+    .select({ id: mobilityDepartments.orgUnitId })
+    .from(mobilityDepartments)
+    .where(eq(mobilityDepartments.employeeId, employeeId))
+    .orderBy(asc(mobilityDepartments.orgUnitId));
+  return rows.map((row) => row.id);
+}
+
+/** Caller holds the roster mutex and fresh, ordered employee/authority locks. */
+export async function writeLockedMobilityDepartments(
+  tx: Transaction,
+  employeeId: number,
+  command: MobilityCoordinatorUpdate,
+  eligible: boolean,
+  username: string,
+  actorId: number
+) {
+  if (!validMobilityDepartments(command.expected) || !validMobilityDepartments(command.selected))
+    throw new CapabilityError(
+      400,
+      "invalid_mobility_departments",
+      "Choose distinct positive department IDs."
+    );
+  // Keep the parent’s identity and creation metadata across changes to its department rows.
+  const [membership] = await tx
+    .select({ id: capabilityMobilityCoordinators.employeeId })
+    .from(capabilityMobilityCoordinators)
+    .where(eq(capabilityMobilityCoordinators.employeeId, employeeId))
+    .for("update");
+  const before = await currentMobilityDepartments(tx, employeeId);
+  const expected = [...command.expected].sort((a, b) => a - b);
+  if (before.length !== expected.length || before.some((id, i) => id !== expected[i]))
+    throw mobilityConflict(
+      "Mobility Coordinator departments changed. Reopen the editor and review the current appointment."
+    );
+  const after = [...command.selected].sort((a, b) => a - b);
+  if (
+    before.length === after.length &&
+    before.every((id, i) => id === after[i]) &&
+    (after.length || !membership)
+  )
+    return;
+  if (after.length) {
+    if (!eligible) throw invalidAppointment();
+    const selected = await tx
+      .select({ id: orgUnits.id })
+      .from(orgUnits)
+      .where(inArray(orgUnits.id, after))
+      .orderBy(asc(orgUnits.id))
+      .for("share");
+    if (selected.length !== after.length)
+      throw new CapabilityError(
+        400,
+        "invalid_mobility_departments",
+        "Choose existing departments."
+      );
+    if (!membership)
+      await tx
+        .insert(capabilityMobilityCoordinators)
+        .values({ employeeId, createdByEmployeeId: actorId });
+  }
+  const removed = before.filter((id) => !after.includes(id));
+  if (removed.length)
+    await tx
+      .delete(mobilityDepartments)
+      .where(
+        and(
+          eq(mobilityDepartments.employeeId, employeeId),
+          inArray(mobilityDepartments.orgUnitId, removed)
+        )
+      );
+  const added = after.filter((id) => !before.includes(id));
+  if (added.length)
+    await tx
+      .insert(mobilityDepartments)
+      .values(added.map((orgUnitId) => ({ employeeId, orgUnitId })));
+  if (!after.length)
+    await tx
+      .delete(capabilityMobilityCoordinators)
+      .where(eq(capabilityMobilityCoordinators.employeeId, employeeId));
+  await tx.insert(auditEvents).values({
+    entityType: "capability_mobility_coordinators",
+    entityId: employeeId,
+    action: "mobility_coordinators_changed",
+    changedBy: username,
+    changedByEmployeeId: actorId,
+    details: { before: { departmentIds: before }, after: { departmentIds: after } },
+  });
+}
+
+async function configuration(connection: Reader, coordinatorEmployeeId?: number) {
   const manager = alias(employees, "line_manager");
-  const [disciplineLeads, teamLeads, coordinators] = await Promise.all([
+  const [disciplineLeads, teamLeads, departmentRows] = await Promise.all([
     connection
       .select({ disciplineId: disciplines.id, employeeId: disciplines.leadEmployeeId })
       .from(disciplines)
@@ -122,14 +333,23 @@ async function configuration(connection: Reader): Promise<CapabilityAppointments
       )
       .orderBy(asc(teams.id), asc(manager.id)),
     connection
-      .select({ employeeId: capabilityMobilityCoordinators.employeeId })
-      .from(capabilityMobilityCoordinators)
-      .orderBy(asc(capabilityMobilityCoordinators.employeeId)),
+      .select({
+        employeeId: mobilityDepartments.employeeId,
+        departmentId: mobilityDepartments.orgUnitId,
+      })
+      .from(mobilityDepartments)
+      .where(
+        coordinatorEmployeeId === undefined
+          ? undefined
+          : eq(mobilityDepartments.employeeId, coordinatorEmployeeId)
+      )
+      .orderBy(asc(mobilityDepartments.employeeId), asc(mobilityDepartments.orgUnitId)),
   ]);
   return {
     disciplineLeads,
     teamLeads,
-    mobilityCoordinatorIds: coordinators.map((row) => row.employeeId),
+    mobilityCoordinatorIds: [...new Set(departmentRows.map((row) => row.employeeId))],
+    departmentRows,
   };
 }
 
@@ -165,20 +385,26 @@ export function createCapabilityAppointmentStore(
       );
     },
     async requireMobilityCoordinator(username) {
-      const actor = await actorFrom(database, username);
-      const [appointment] = await database
-        .select({ employeeId: capabilityMobilityCoordinators.employeeId })
-        .from(capabilityMobilityCoordinators)
-        .where(eq(capabilityMobilityCoordinators.employeeId, actor.employeeId));
-      if (!appointment) throw new CapabilityError(404, "not_found", "Record not found");
-      return actor;
+      return database.transaction(
+        async (tx) => {
+          const actor = await actorFrom(tx, username);
+          const [appointment] = await tx
+            .select({ employeeId: mobilityDepartments.employeeId })
+            .from(mobilityDepartments)
+            .where(eq(mobilityDepartments.employeeId, actor.employeeId))
+            .limit(1);
+          if (!appointment) throw new CapabilityError(404, "not_found", "Record not found");
+          return actor;
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" }
+      );
     },
     async context(username) {
       return database.transaction(
         async (tx) => {
           const actor = await actorFrom(tx, username);
           const lineManagedTeams = await currentLineManagedTeams(tx, actor.employeeId);
-          const appointments = await configuration(tx);
+          const appointments = await configuration(tx, actor.employeeId);
           const [employee] = await tx
             .select({
               id: employees.id,
@@ -257,7 +483,32 @@ export function createCapabilityAppointmentStore(
       return database.transaction(
         async (tx) => {
           requireSettings(await actorFrom(tx, username));
-          return configuration(tx);
+          const { departmentRows, ...snapshot } = await configuration(tx);
+          const people = snapshot.mobilityCoordinatorIds.length
+            ? await tx
+                .select({
+                  id: employees.id,
+                  firstName: employees.firstName,
+                  lastName: employees.lastName,
+                  disabled: employees.disabled,
+                  namecode: employees.namecode,
+                  securityRole: identityColumns.securityRole,
+                })
+                .from(employees)
+                .where(inArray(employees.id, snapshot.mobilityCoordinatorIds))
+                .orderBy(asc(employees.id))
+            : [];
+          return {
+            ...snapshot,
+            mobilityCoordinators: people.map((person) => ({
+              employeeId: person.id,
+              name: `${person.firstName} ${person.lastName}`,
+              departmentIds: departmentRows
+                .filter((row) => row.employeeId === person.id)
+                .map((row) => row.departmentId),
+              appEnabled: isMobilityAppointmentEligible(person, person.securityRole),
+            })),
+          };
         },
         { isolationLevel: "repeatable read", accessMode: "read only" }
       );
@@ -287,117 +538,80 @@ export function createCapabilityAppointmentStore(
         { isolationLevel: "repeatable read", accessMode: "read only" }
       );
     },
-    async replaceDisciplineLead(disciplineId, employeeId, username) {
+    async replaceDisciplineLead(disciplineId, employeeId, username, expectedLeadEmployeeId) {
       await database.transaction(async (transaction) => {
-        const actor = await lockCandidates(
+        const { actor, rows } = await lockCandidates(
           transaction,
           username,
           employeeId === null ? [] : [employeeId]
         );
+        if (employeeId !== null) {
+          const row = rows.find((employee) => employee.id === employeeId);
+          if (!row || row.disabled || !hasPermission(row.securityRole, "view:capability"))
+            throw invalidAppointment();
+        }
         const [discipline] = await transaction
           .select()
           .from(disciplines)
           .where(eq(disciplines.id, disciplineId))
           .for("update");
         if (!discipline) throw new CapabilityError(404, "not_found", "Discipline not found");
-        if (discipline.leadEmployeeId === employeeId) return;
-        await transaction
-          .update(disciplines)
-          .set({ leadEmployeeId: employeeId })
-          .where(eq(disciplines.id, disciplineId));
-        const openReviews = await transaction
-          .select({
-            id: competencyReviews.id,
-            approverEmployeeId: competencyReviews.approverEmployeeId,
-          })
-          .from(competencyReviews)
-          .innerJoin(competencies, eq(competencyReviews.competencyId, competencies.id))
-          .where(
-            and(
-              eq(competencies.disciplineId, disciplineId),
-              inArray(competencyReviews.state, ["draft", "self_submitted", "reviewer_submitted"])
-            )
-          )
-          .orderBy(asc(competencyReviews.id))
-          .for("update", { of: competencyReviews });
-        for (const review of openReviews) {
-          if (review.approverEmployeeId === employeeId) continue;
-          // Retain the outgoing lead's private work, but never transfer it or
-          // let an earlier appointment's draft become a new lead's assessment.
-          await transaction
-            .update(competencyAssessments)
-            .set({
-              supersededAt: new Date(),
-              updatedAt: new Date(),
-              version: sql`${competencyAssessments.version} + 1`,
-            })
-            .where(
-              and(
-                eq(competencyAssessments.reviewId, review.id),
-                eq(competencyAssessments.phase, "approver"),
-                isNull(competencyAssessments.submittedAt),
-                isNull(competencyAssessments.supersededAt)
-              )
-            );
-          await transaction
-            .update(competencyReviews)
-            .set({
-              approverEmployeeId: employeeId,
-              updatedAt: new Date(),
-              version: sql`${competencyReviews.version} + 1`,
-            })
-            .where(eq(competencyReviews.id, review.id));
-          await transaction.insert(auditEvents).values({
-            entityType: "competency_review",
-            entityId: review.id,
-            action: "review_approver_rebound",
-            changedBy: username,
-            changedByEmployeeId: actor.employeeId,
-            details: { before: review.approverEmployeeId, after: employeeId },
-          });
-        }
-        await transaction.insert(auditEvents).values({
-          entityType: "discipline",
-          entityId: disciplineId,
-          action: "discipline_lead_changed",
-          changedBy: username,
-          changedByEmployeeId: actor.employeeId,
-          details: { before: discipline.leadEmployeeId, after: employeeId },
-        });
+        if (
+          expectedLeadEmployeeId !== undefined &&
+          discipline.leadEmployeeId !== expectedLeadEmployeeId
+        )
+          throw new CapabilityError(
+            409,
+            "discipline_lead_conflict",
+            "Discipline lead changed. Reload and review the current lead."
+          );
+        await writeLockedDisciplineLead(
+          transaction,
+          discipline,
+          employeeId,
+          username,
+          actor.employeeId
+        );
       });
     },
-    async replaceMobilityCoordinators(employeeIds, username) {
+    async replaceMobilityCoordinators(assignments, username) {
       await database.transaction(
         async (transaction) => {
-          // Whole-roster replacement needs a stable mutex even when no child
-          // rows exist. Acquire before employee locks; never rely on gap locks.
-          await transaction.execute(sql`select pg_advisory_xact_lock(730031, 2)`);
-          const actor = await lockCandidates(transaction, username, employeeIds);
-          const before = await transaction
-            .select({ employeeId: capabilityMobilityCoordinators.employeeId })
+          await lockMobilityRoster(transaction);
+          const selected = new Map(assignments.map((row) => [row.employeeId, row.departmentIds]));
+          const { actor, rows } = await lockCandidates(
+            transaction,
+            username,
+            assignments.map((row) => row.employeeId)
+          );
+          const roster = await transaction
+            .select({ id: capabilityMobilityCoordinators.employeeId })
             .from(capabilityMobilityCoordinators)
-            .orderBy(asc(capabilityMobilityCoordinators.employeeId))
-            .for("update");
-          await transaction.delete(capabilityMobilityCoordinators);
-          if (employeeIds.length)
-            await transaction
-              .insert(capabilityMobilityCoordinators)
-              .values(
-                [...employeeIds]
-                  .sort((a, b) => a - b)
-                  .map((employeeId) => ({ employeeId, createdByEmployeeId: actor.employeeId }))
+            .orderBy(asc(capabilityMobilityCoordinators.employeeId));
+          const ids = new Set([...roster.map((row) => row.id), ...selected.keys()]);
+          for (const employeeId of ids) {
+            const departmentIds = selected.get(employeeId);
+            if (departmentIds && !departmentIds.length)
+              throw new CapabilityError(
+                400,
+                "invalid_mobility_departments",
+                "Choose at least one department."
               );
-          await transaction.insert(auditEvents).values({
-            entityType: "capability_mobility_coordinators",
-            entityId: 0,
-            action: "mobility_coordinators_changed",
-            changedBy: username,
-            changedByEmployeeId: actor.employeeId,
-            details: {
-              before: before.map((row) => row.employeeId),
-              after: [...employeeIds].sort((a, b) => a - b),
-            },
-          });
+            const person = rows.find((row) => row.id === employeeId);
+            const expected = await currentMobilityDepartments(transaction, employeeId);
+            await writeLockedMobilityDepartments(
+              transaction,
+              employeeId,
+              { expected, selected: departmentIds ?? [] },
+              !!person &&
+                isMobilityAppointmentEligible(
+                  { namecode: person.username, disabled: person.disabled },
+                  person.securityRole
+                ),
+              username,
+              actor.employeeId
+            );
+          }
         },
         { isolationLevel: "read committed" }
       );

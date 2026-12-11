@@ -83,7 +83,12 @@ describe("Framework governance", () => {
                 : url.endsWith("/appointments/candidates")
                   ? [{ id: 2, name: "Morgan Lead" }]
                   : url.endsWith("/appointments")
-                    ? { disciplineLeads: [], teamLeads: [], mobilityCoordinatorIds: [] }
+                    ? {
+                        disciplineLeads: [],
+                        teamLeads: [],
+                        mobilityCoordinatorIds: [],
+                        mobilityCoordinators: [],
+                      }
                     : url.endsWith("/scales/published")
                       ? [scale]
                       : []
@@ -114,7 +119,12 @@ describe("Framework governance", () => {
           url.endsWith("/catalogue")
             ? catalogue
             : url.endsWith("/appointments")
-              ? { disciplineLeads: [], teamLeads: [], mobilityCoordinatorIds: [] }
+              ? {
+                  disciplineLeads: [],
+                  teamLeads: [],
+                  mobilityCoordinatorIds: [],
+                  mobilityCoordinators: [],
+                }
               : []
         ),
     });
@@ -150,7 +160,12 @@ describe("Framework governance", () => {
           url.endsWith("/catalogue")
             ? catalogue
             : url.endsWith("/appointments")
-              ? { disciplineLeads: [], teamLeads: [], mobilityCoordinatorIds: [] }
+              ? {
+                  disciplineLeads: [],
+                  teamLeads: [],
+                  mobilityCoordinatorIds: [],
+                  mobilityCoordinators: [],
+                }
               : url.endsWith("/scales")
                 ? [{ ...scale, state: published ? "published" : "draft" }]
                 : url.endsWith("/scales/published")

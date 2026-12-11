@@ -13,8 +13,8 @@
       variant="outlined"
       clearable />
     <p>
-      This search changes public rows only, not the selected private role cohort or its denominator.
-      Use Tab / arrow keys to focus cells and Enter / Space to select context.
+      Search by employee name or current role. Use Tab or the arrow keys to focus cells, then Enter
+      or Space to see qualification details.
     </p>
     <div
       ref="viewport"

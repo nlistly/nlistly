@@ -52,6 +52,7 @@ const explicitKeys = [
   [schema.inductionEmailPreferences, ["employeeId"], {}],
   [schema.inductionPushActivations, ["subscription_id"], {}],
   [schema.inductionPushReceipts, ["subscription_id", "activation_id", "induction_id"], {}],
+  [schema.capabilityMobilityCoordinatorDepartments, ["employeeId", "orgUnitId"], {}],
   [schema.graduateRars, ["rarId"], {}],
   [schema.graduateReviews, ["rotationId", "authorId"], {}],
   [schema.graduateRotations, ["id"], { id: "graduate_rotation_id" }],
@@ -63,7 +64,7 @@ const explicitKeyTables = new Set<PgTable>(explicitKeys.map(([table]) => table))
 describe("PostgreSQL schema foundation", () => {
   it("defines every application table using the PostgreSQL dialect", () => {
     const tables = Object.values(schema).filter(isTable);
-    expect(tables).toHaveLength(81);
+    expect(tables).toHaveLength(82);
     expect(tables.map(getTableName)).toEqual(
       expect.arrayContaining([
         "capability_skill_categories",
@@ -162,7 +163,7 @@ describe("PostgreSQL schema foundation", () => {
     }
   });
 
-  it("uses explicit induction and graduate primary keys and bounds numeric keys locally or through foreign keys", () => {
+  it("uses explicit primary keys and bounds numeric keys locally or through foreign keys", () => {
     const dialect = new PgDialect();
     for (const [table, primaryKey, ranges] of explicitKeys) {
       const config = getTableConfig(table);
@@ -195,7 +196,10 @@ describe("PostgreSQL schema foundation", () => {
             )!;
             expect(child.getSQLType(), `${config.name}.${name}`).toBe(parent.getSQLType());
             if (child.dataType !== "number") return [];
-            expect(key.onDelete).toBe(table === schema.graduateRars ? "cascade" : "restrict");
+            const cascadesWithParent =
+              table === schema.graduateRars ||
+              (table === schema.capabilityMobilityCoordinatorDepartments && name === "employeeId");
+            expect(key.onDelete).toBe(cascadesWithParent ? "cascade" : "restrict");
             return [name];
           });
         })
@@ -261,6 +265,8 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)("native PostgreSQL migr
       "0003_graduate_management",
       "0004_graduate_rotation_placement",
       "0005_graduate_department_templates",
+      "0006_specialist_access",
+      "0007_mobility_coordinator_departments",
     ]);
     expect(Object.keys(snapshot.tables)).toHaveLength(60);
     const tables = await pool.query(

@@ -62,7 +62,6 @@ import HistoricalAssessments from "./pages/transfer/HistoricalAssessments.vue";
 import HistoricalAssessmentDetail from "./pages/transfer/HistoricalAssessmentDetail.vue";
 import CapabilitySettings from "./pages/capability/CapabilitySettings.vue";
 import CapabilityAppointments from "./components/capability/CapabilityAppointments.vue";
-import CapabilityBenchmarks from "./pages/capability/Benchmarks.vue";
 import CapabilitySkillSettings from "./pages/capability/SkillSettings.vue";
 import MenuConfiguration from "./pages/platform/MenuConfiguration.vue";
 import Feedback from "./pages/platform/Feedback.vue";
@@ -310,7 +309,6 @@ const router = createRouter({
       meta: { requiresAuth: true, requiresPermission: "manage:settings" },
       children: [
         { path: "", component: CapabilityAppointments },
-        { path: "benchmarks", component: CapabilityBenchmarks },
         { path: "skills", component: CapabilitySkillSettings },
       ],
     },
@@ -352,6 +350,7 @@ router.beforeEach(async (to) => {
         me
           ? {
               role: me.role,
+              specialistAssignments: me.specialistAssignments,
               firstName: me.firstName,
               capabilityAccess,
               historicalImportAllowed: capabilityAccess?.discipline,

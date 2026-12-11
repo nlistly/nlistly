@@ -66,7 +66,7 @@ describe.skipIf(!url)("induction notifications on PostgreSQL", () => {
     expect(await countInductionWork(f.database, 12)).toBe(0);
     expect(await domain.readTasks("induction_work")).toEqual([task]);
     expect((await domain.revalidate(task))?.item).toEqual({
-      title: `Outstanding induction work — Induction #${id}`,
+      title: `Outstanding induction work - Induction #${id}`,
       path: `/induction/${id}`,
     });
     await f.pool.query(

@@ -47,7 +47,12 @@ describe("complete identity-separated data export", () => {
       "programmeOrgUnitId"
     );
     expect(datasets.find((dataset) => dataset.filename === "employees.csv")!.columns).toEqual(
-      expect.arrayContaining(["competencyId", "lineManagerId", "roleAssignmentRevision"])
+      expect.arrayContaining([
+        "competencyId",
+        "lineManagerId",
+        "roleAssignmentRevision",
+        "specialistAssignments",
+      ])
     );
     expect(datasets.find((dataset) => dataset.filename === "roles.csv")!.columns).toEqual([
       "id",
@@ -111,7 +116,34 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)(
       const f = await createReviewFixture(process.env.POSTGRES_TEST_DATABASE_URL!);
       try {
         await f.pool.query("INSERT INTO teams (id,name) VALUES (77,'Historical roster only')");
+        await f.database.insert(schema.capabilityMobilityCoordinators).values({
+          employeeId: 1,
+          createdByEmployeeId: 4,
+        });
+        await f.database.insert(schema.capabilityMobilityCoordinatorDepartments).values({
+          employeeId: 1,
+          orgUnitId: 1,
+        });
         const review = await f.reviewerSubmitted(1);
+        const [band] = await f.database
+          .insert(schema.payBands)
+          .values({ name: "Fixture band" })
+          .returning();
+        const role = {
+          name: "Fixture role",
+          title: "Fixture title",
+          payBandId: band!.id,
+          competencyId: review.competencyId,
+        };
+        const [job] = await f.database.insert(schema.roles).values(role).returning();
+        const retained = {
+          roleId: job!.id,
+          competencyRequirementRevision: 5,
+          analyticsBenchmarkFrameworkVersionId: review.frameworkVersionId,
+          analyticsBenchmarkRevision: 7,
+          analyticsBenchmarkSettings: [{ criterionId: f.criterion.id, targetRank: 2 }],
+        };
+        await f.database.insert(schema.roleCapabilitySettings).values(retained);
         const privateEvidence = "Synthetic private evidence";
         const store = createDataTransferStore(f.database);
         const app = f.app("admin", undefined, { dataTransferStore: store });
@@ -125,6 +157,15 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)(
         ).toEqual([]);
         await (await f.agent("manager")).get("/api/capability/teams/77").expect(404);
         await admin.get(`/api/capability/reviews/${review.id}`).expect(404);
+        const next = await f.target();
+        const roleEdit = await admin
+          .patch(`/api/admin/roles/${job!.id}`)
+          .send({ ...role, competencyId: next.competencyId })
+          .expect(200);
+        expect(roleEdit.body.competencyRequirementRevision).toBe(6);
+        expect(
+          Object.keys(roleEdit.body).filter((key) => key.startsWith("analyticsBenchmark"))
+        ).toEqual([]);
         const response = await admin
           .get("/api/data-transfer/export")
           .buffer()
@@ -146,6 +187,9 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)(
             .sort()
         ).toEqual(tables.map((table) => `${getTableName(table)}.csv`).sort());
         expect(archive.get("competency_assessments.csv")).toContain(privateEvidence);
+        expect(await f.database.select().from(schema.roleCapabilitySettings)).toEqual([
+          { ...retained, competencyRequirementRevision: 6 },
+        ]);
         expect(archive.has("capability_team_leads.csv")).toBe(false);
         const allAudits = await f.database.select().from(schema.auditEvents);
         const event = allAudits.find((row) => row.id === auditId)!;

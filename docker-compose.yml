@@ -6,9 +6,10 @@ services:
       - path: ./.env
         required: true
     environment:
-      INSTALLATION_TOKEN: "some-random-32-character-string!"
+      NODE_ENV: production
+      PORT: "3000"
     ports:
-      - "8080:3000"
+      - "127.0.0.1:${PUBLISH_PORT:-8080}:3000"
     init: true
     read_only: true
     cap_drop: [ALL]

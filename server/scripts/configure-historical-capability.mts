@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import {
   readHistoricalExpectations,
   inspectHistoricalWorkbook,
@@ -21,8 +21,6 @@ import {
   employees,
   historicalCapabilityMappings,
   organisationControl,
-  roleCapabilitySettings,
-  roles,
 } from "../src/db/schema.js";
 import type { FrameworkSnapshot, HistoricalMapping } from "@nlistly/shared";
 
@@ -88,7 +86,7 @@ export async function runHistoricalConfiguration(
       qualifications: source.qualifications.map((row) => row.name),
       sourceScores: source.sourceScores,
       changes:
-        "Add immutable source scale, criteria/framework versions and reusable mapping; pin matching job-role benchmarks. Preserve existing assessments, awards and employee assignments.",
+        "Add the immutable source scale, criteria, framework versions and reusable mapping. Preserve existing assessments, awards and employee assignments.",
     };
   const [{ Pool }, { drizzle }] = await Promise.all([
     import("pg"),
@@ -353,42 +351,6 @@ export async function runHistoricalConfiguration(
               updatedByEmployeeId: admin.id,
             })
             .where(eq(historicalCapabilityMappings.id, profile.id));
-        const matchingRoles = await tx
-          .select()
-          .from(roles)
-          .where(
-            inArray(
-              roles.competencyId,
-              frameworks.map((row) => row.competencyId)
-            )
-          )
-          .orderBy(asc(roles.id))
-          .for("update");
-        let benchmarks = 0;
-        for (const role of matchingRoles) {
-          const framework = frameworks.find((row) => row.competencyId === role.competencyId)!;
-          const [settings] = await tx
-            .select()
-            .from(roleCapabilitySettings)
-            .where(eq(roleCapabilitySettings.roleId, role.id))
-            .for("update");
-          if (!settings) {
-            await tx
-              .insert(roleCapabilitySettings)
-              .values({ roleId: role.id, analyticsBenchmarkFrameworkVersionId: framework.id });
-            benchmarks++;
-          } else if (settings.analyticsBenchmarkFrameworkVersionId !== framework.id) {
-            await tx
-              .update(roleCapabilitySettings)
-              .set({
-                analyticsBenchmarkFrameworkVersionId: framework.id,
-                analyticsBenchmarkRevision: settings.analyticsBenchmarkRevision + 1,
-                analyticsBenchmarkSettings: [],
-              })
-              .where(eq(roleCapabilitySettings.roleId, role.id));
-            benchmarks++;
-          }
-        }
         await tx.insert(auditEvents).values({
           entityType: "historical_configuration",
           entityId: discipline.id,
@@ -400,7 +362,6 @@ export async function runHistoricalConfiguration(
             scaleVersionId: scale.id,
             criterionCount: definitions.length,
             frameworkIds: frameworks.map((row) => row.id),
-            benchmarkUpdates: benchmarks,
             administratorCustodian: admin.id,
             employeeAssessmentsImported: false,
           },
@@ -409,7 +370,6 @@ export async function runHistoricalConfiguration(
           scaleVersionId: scale.id,
           criteria: definitions.length,
           frameworks,
-          benchmarkUpdates: benchmarks,
           employeeAssessmentsImported: false,
         };
       },

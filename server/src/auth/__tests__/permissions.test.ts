@@ -88,8 +88,8 @@ describe("rolePermissions", () => {
     expect(hasPermission("admin", "view:reports")).toBe(true);
   });
 
-  it("retains the cumulative chain for general roles", () => {
-    const roles: SecurityRole[] = ["user", "recruiter", "manager", "admin"];
+  it("retains the cumulative chain for base roles", () => {
+    const roles: SecurityRole[] = ["user", "manager", "admin"];
     for (const role of roles) {
       for (const lower of roles.filter(
         (lowerRole) => roles.indexOf(lowerRole) < roles.indexOf(role)
@@ -99,6 +99,12 @@ describe("rolePermissions", () => {
         }
       }
     }
+  });
+
+  it("keeps candidate offer outcomes separate from manager operations", () => {
+    expect(hasPermission("recruiter", "manage:offer-outcomes")).toBe(true);
+    expect(hasPermission("manager", "manage:offer-outcomes")).toBe(false);
+    expect(hasPermission("admin", "manage:offer-outcomes")).toBe(true);
   });
 
   it("defaults to no access for an unknown or missing role", () => {

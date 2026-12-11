@@ -1,3 +1,4 @@
+import { actionScope } from "../scope/actionScope.js";
 import { and, eq, gte, inArray, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import {
   CLOSED_RAR_STAGE,
@@ -134,7 +135,16 @@ export function notificationCandidatePredicate(type: EmailEventType): SQL {
 }
 export function notificationScopePredicate(scope: OrgScopeSnapshot, type: EmailEventType): SQL {
   if (type === "induction_work") return sql`false`;
-  const managed = rarScopePredicate(scope);
+  const decision = type === "review_results" || type === "final_assessments";
+  const managed = rarScopePredicate(
+    type === "screen_cvs" || type === "offer_updates"
+      ? actionScope(scope, "manage:applicants")
+      : decision
+        ? actionScope(scope, "manage:review-decisions")
+        : scope,
+    rars,
+    !decision
+  );
   // Current own-panel membership is a narrow interview workflow exception,
   // never a grant to browse its RAR, department, profiles or other interviews.
   return type === "panel_assigned" || type === "publish_notes"

@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { readTeamAnalytics } from "../capabilityAnalytics.js";
 import { guardRoleAssignment } from "../capabilityExceptions.js";
 import { initialRoleCapabilitySettings, readRoleCapability } from "../roleCapabilitySettings.js";
-import { createAdminStore, createCapabilityBenchmarkStore } from "../../settings/admin.js";
+import { createAdminStore } from "../../settings/admin.js";
 import { memoryDatabase } from "../../../__tests__/fixtures/recruitmentTestDatabase.js";
 import type { db } from "../../index.js";
 vi.mock("../../index.js", () => ({ db: undefined }));
@@ -18,9 +17,6 @@ function fixture() {
       {
         roleId: 7,
         competencyRequirementRevision: 4,
-        analyticsBenchmarkFrameworkVersionId: null,
-        analyticsBenchmarkRevision: 9,
-        analyticsBenchmarkSettings: [],
       },
     ],
     disciplines: [{ id: 7 }],
@@ -29,7 +25,6 @@ function fixture() {
       { id: 8, disciplineId: 7 },
     ],
     capability_assignment_exceptions: [],
-    competency_framework_versions: [],
     audit_events: [],
   });
 }
@@ -64,31 +59,8 @@ describe("role capability storage", () => {
       "roles",
     ]);
     expect(f.rows.audit_events![0]).toMatchObject({
-      details: { competencyRequirementRevision: 4, analyticsBenchmarkRevision: 9 },
+      details: { competencyRequirementRevision: 4 },
     });
-  });
-  it("changes only benchmark revision, retaining requirement bindings and exact JSON", async () => {
-    const f = fixture();
-    f.rows.competency_framework_versions!.push({
-      id: 11,
-      competencyId: 7,
-      state: "published",
-      revision: 1,
-      snapshot: { criteria: [{ criterionId: 37 }] },
-    });
-    const settings = [{ criterionId: 37, critical: false, desiredDepth: null }];
-    const result = await createCapabilityBenchmarkStore(
-      f.database as unknown as typeof db
-    ).updateBenchmark(7, { frameworkVersionId: 11, settings, version: 9 }, "admin");
-    expect(result).toMatchObject({ version: 10, settings, state: "configured" });
-    expect(f.rows.role_capability_settings![0]).toMatchObject({
-      competencyRequirementRevision: 4,
-      analyticsBenchmarkRevision: 10,
-      analyticsBenchmarkFrameworkVersionId: 11,
-      analyticsBenchmarkSettings: settings,
-    });
-    const locks = f.operations.filter((op) => op.kind === "lock").map((op) => op.table);
-    expect(locks.indexOf("role_capability_settings")).toBeGreaterThan(locks.indexOf("roles"));
   });
   it("uses initial defaults for optional raw role reads without writing", async () => {
     const f = fixture();
@@ -97,13 +69,13 @@ describe("role capability storage", () => {
       initialRoleCapabilitySettings()
     );
     expect(f.operations.some((op) => op.kind === "insert")).toBe(false);
-    await createCapabilityBenchmarkStore(f.database as unknown as typeof db).updateBenchmark(
+    await createAdminStore(f.database as unknown as typeof db).updateRole(
       7,
-      { frameworkVersionId: null, settings: [], version: 1 },
+      { name: "Role", title: "Role", competencyId: 8, payBandId: 7 },
       "admin"
     );
     expect(f.rows.role_capability_settings).toMatchObject([
-      { roleId: 7, competencyRequirementRevision: 1, analyticsBenchmarkRevision: 2 },
+      { roleId: 7, competencyRequirementRevision: 2 },
     ]);
   });
   it.each([4, 3])(
@@ -148,45 +120,14 @@ describe("role capability storage", () => {
       ]);
     }
   );
-  it("retains raw roles as unconfigured analytics cohorts in exactly four queries including historical evidence", async () => {
-    const results = [
-      [
-        {
-          roleId: 7,
-          name: "Role",
-          competencyId: 7,
-          benchmarkRevision: null,
-          settings: null,
-          frameworkId: null,
-        },
-      ],
-      [],
-      [],
-      [],
-    ];
-    let queries = 0;
-    const query = {
-      from: () => query,
-      innerJoin: () => query,
-      leftJoin: () => query,
-      where: () => query,
-      orderBy: () => query,
-      then: (resolve: (rows: unknown[]) => unknown) => resolve(results[queries++]!),
-    };
-    const tx = { select: () => query, selectDistinct: () => query };
-    const result = await readTeamAnalytics(
-      tx as unknown as Parameters<typeof readTeamAnalytics>[0],
-      1,
-      "2026-01-01",
-      [{ id: 1, roleId: 7 }]
-    );
-    expect(result.roleCohorts).toMatchObject([
-      { role: { id: 7 }, state: "not_configured", headcount: 1, benchmarkRevision: 1 },
-    ]);
-    expect(queries).toBe(4);
-  });
-  it("keeps independent revisions and the merged API/audit shape on requirement changes", async () => {
+  it("increments the requirement revision in the role settings, API response and audit", async () => {
     const f = fixture();
+    const retired = {
+      analyticsBenchmarkFrameworkVersionId: 11,
+      analyticsBenchmarkRevision: 9,
+      analyticsBenchmarkSettings: [{ criterionId: 12, critical: true, desiredDepth: 3 }],
+    };
+    Object.assign(f.rows.role_capability_settings![0]!, retired);
     const updated = await createAdminStore(f.database as unknown as typeof db).updateRole(
       7,
       { name: "Renamed", title: "Role", competencyId: 8, payBandId: 7 },
@@ -195,14 +136,18 @@ describe("role capability storage", () => {
     expect(updated).toMatchObject({
       competencyId: 8,
       competencyRequirementRevision: 5,
-      analyticsBenchmarkRevision: 10,
     });
     expect(f.rows.roles![0]).not.toHaveProperty("competencyRequirementRevision");
     expect(f.rows.role_capability_settings![0]).toMatchObject({
       roleId: 7,
       competencyRequirementRevision: 5,
-      analyticsBenchmarkRevision: 10,
+      ...retired,
     });
+    for (const key of Object.keys(retired)) {
+      expect(updated).not.toHaveProperty(key);
+      expect(f.rows.audit_events![0]).not.toHaveProperty(`details.before.${key}`);
+      expect(f.rows.audit_events![0]).not.toHaveProperty(`details.after.${key}`);
+    }
     expect(f.rows.audit_events![0]).toMatchObject({
       details: {
         before: { competencyRequirementRevision: 4 },

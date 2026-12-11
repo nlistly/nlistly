@@ -1,8 +1,14 @@
-import { hasPermission, type Permission, type SecurityRole } from "@nlistly/shared";
+import {
+  hasAccessPermission,
+  type SpecialistAssignment,
+  type Permission,
+  type SecurityRole,
+} from "@nlistly/shared";
 import type { CapabilityPageAccess } from "@/composables/capability/useCapabilityPageAccess";
 
 export type GuardSession = {
   role: SecurityRole | null;
+  specialistAssignments?: SpecialistAssignment[];
   firstName: string | null;
   historicalImportAllowed?: boolean;
   capabilityAccess?: CapabilityPageAccess;
@@ -50,7 +56,10 @@ export function resolveGuardDecision(
     const appointmentGrant =
       meta.requiresPermission === "import:historical-assessments" &&
       me.historicalImportAllowed === true;
-    if (!hasPermission(me.role, meta.requiresPermission) && !appointmentGrant) {
+    if (
+      !hasAccessPermission(me.role, meta.requiresPermission, me.specialistAssignments) &&
+      !appointmentGrant
+    ) {
       return { kind: "redirect", path: "/", replace: false };
     }
   }

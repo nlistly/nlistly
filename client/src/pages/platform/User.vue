@@ -76,7 +76,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { hasPermission, type ThemeMode, type VuetiwatchThemeName } from "@nlistly/shared";
+import { hasAccessPermission, type ThemeMode, type VuetiwatchThemeName } from "@nlistly/shared";
 import { useCurrentUser } from "@/composables/platform/useCurrentUser";
 import PageHeader from "@/components/common/PageHeader.vue";
 import AvailabilitySettings from "@/components/recruitment/AvailabilitySettings.vue";
@@ -86,7 +86,7 @@ import { useTheme, themeOptions } from "@/composables/platform/useTheme";
 const tab = ref<"appearance" | "availability" | "notifications">("appearance");
 const { user, sessionRevision } = useCurrentUser();
 const canManageInduction = computed(() =>
-  hasPermission(user.value?.role ?? null, "manage:induction")
+  hasAccessPermission(user.value?.role, "manage:induction", user.value?.specialistAssignments)
 );
 const inductionEmail = ref<boolean | null>(null);
 const preferenceBusy = ref(false);

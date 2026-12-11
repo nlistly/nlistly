@@ -7,7 +7,6 @@ import { createCapabilityFrameworkStore } from "../capabilityFrameworks.js";
 import { createCapabilityReviewStore } from "../capabilityReviews.js";
 import { createCapabilityDevelopmentStore } from "../capabilityDevelopment.js";
 import { createCapabilityMobilityStore } from "../capabilityMobility.js";
-import { createCapabilityBenchmarkStore } from "../../settings/admin.js";
 import { createHistoricalCapabilityStore } from "../../transfer/historicalCapability.js";
 import { enrichFrameworkSnapshots } from "../capabilitySnapshotCodes.js";
 import { memoryDatabase } from "../../../__tests__/fixtures/recruitmentTestDatabase.js";
@@ -163,7 +162,7 @@ describe("criterion codes on framework responses", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
-  it.each(["review", "development", "mobility", "benchmark", "historical context"])(
+  it.each(["review", "development", "mobility", "historical context"])(
     "enriches the actual %s response",
     async (consumer) => {
       const f = fixture();
@@ -200,18 +199,6 @@ describe("criterion codes on framework responses", () => {
       } else if (consumer === "mobility") {
         returned = (await createCapabilityMobilityStore(database).listRoles("lead"))[0]!
           .expectations.framework?.snapshot;
-      } else if (consumer === "benchmark") {
-        f.rows.employees![0]!.securityRole = "admin";
-        f.rows.role_capability_settings = [
-          {
-            roleId: 60,
-            analyticsBenchmarkFrameworkVersionId: 50,
-            analyticsBenchmarkRevision: 1,
-            analyticsBenchmarkSettings: [],
-          },
-        ];
-        returned = (await createCapabilityBenchmarkStore(database).getBenchmark(60, "lead"))
-          .framework?.snapshot;
       } else {
         returned = (await createHistoricalCapabilityStore(database).context("lead")).frameworks[0]!
           .snapshot;

@@ -7,6 +7,7 @@ import {
   graduateEnrolmentAction,
   graduatePlacementAction,
   graduateUpcomingRotationsAction,
+  type OrgScopeSnapshot,
 } from "@nlistly/shared";
 import { createEmployeeStore } from "../../db/people/employees.js";
 import type { HomeActionStore } from "../../db/recruitment/homeActions.js";
@@ -69,7 +70,7 @@ async function send(
 it("protects managed graduate commands and rejects the retired review API", async () => {
   const sessions = new session.MemoryStore();
   const roles = {
-    coord: "graduate",
+    coord: "user",
     staff: "user",
     manager: "manager",
     admin: "admin",
@@ -98,7 +99,14 @@ it("protects managed graduate commands and rejects the retired review API", asyn
     departments: [],
   }));
   const run = vi.fn<GraduateStore["run"]>(async () => 5);
-  const scope = { actorEmployeeId: 77, orgUnitIds: [], employeeIds: [77], isAdministrator: false };
+  const scope = (username: string): OrgScopeSnapshot => ({
+    actorEmployeeId: 77,
+    orgUnitIds: username === "manager" ? [3] : [],
+    employeeIds: [77],
+    isAdministrator: false,
+    specialistAssignments:
+      username === "coord" ? [{ role: "graduate", scope: "organisation", departmentIds: [] }] : [],
+  });
   const authenticate = vi.fn();
   const reminder = {
     graduateId: 12,
@@ -131,8 +139,8 @@ it("protects managed graduate commands and rejects the retired review API", asyn
     sessionStore: sessions,
     roleLookup: async (username) => roles[username as keyof typeof roles],
     organisationStore: {
-      scope: async () => scope,
-      readSnapshot: async (_username, action) => withOperationalScope(scope, action),
+      scope: async (username) => scope(username),
+      readSnapshot: async (username, action) => withOperationalScope(scope(username), action),
     },
     graduateStore: { workspace, run },
   });
@@ -140,7 +148,7 @@ it("protects managed graduate commands and rejects the retired review API", asyn
   const denied = await send(app, "/api/graduates");
   expect(denied.status).toBe(401);
   expect(denied.headers).toContain("cache-control: no-store");
-  for (const sid of ["staff", "manager", "disabled"])
+  for (const sid of ["staff", "disabled"])
     expect((await send(app, "/api/graduates", { sid })).status).toBe(403);
   expect(workspace).not.toHaveBeenCalled();
   expect((await send(app, "/api/graduates", { sid: "coord", expectedActor: 77 })).status).toBe(200);
@@ -217,7 +225,7 @@ it("protects managed graduate commands and rejects the retired review API", asyn
   expect(run).toHaveBeenLastCalledWith("coord", withdrawal, 77);
   const cohort = { kind: "assign-induction-cohort", id: 5, inductionCohortId: 12 };
   run.mockClear();
-  for (const sid of ["staff", "manager", "disabled", "induction", "recruiter"])
+  for (const sid of ["staff", "disabled", "induction", "recruiter"])
     expect(
       (await send(app, "/api/graduates/commands", { sid, body: cohort, expectedActor: 77 })).status
     ).toBe(403);
@@ -235,7 +243,7 @@ it("protects managed graduate commands and rejects the retired review API", asyn
       .status
   ).toBe(404);
   expect(run).not.toHaveBeenCalled();
-  for (const sid of ["coord", "admin"]) {
+  for (const sid of ["coord", "manager", "admin"]) {
     const response = await send(app, "/api/graduates/commands", {
       sid,
       body: cohort,
@@ -257,7 +265,7 @@ it("protects managed graduate commands and rejects the retired review API", asyn
   ]) {
     items.mockClear();
     const queue = `/api/home-actions/${action.id}/items`;
-    for (const sid of ["staff", "manager", "disabled"])
+    for (const sid of ["staff", "disabled"])
       expect((await send(app, queue, { sid })).status).toBe(403);
     expect(items).not.toHaveBeenCalled();
     for (const [sid, context] of [

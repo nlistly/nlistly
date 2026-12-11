@@ -272,7 +272,9 @@ describe("organisation settings and scope grants", () => {
     const response = await store.replaceGrants(
       4,
       [{ orgUnitId: 1, includeDescendants: true }],
-      "admin"
+      "admin",
+      [],
+      { actorEmployeeId: 5, revision: 1 }
     );
     expect(response).toEqual({
       employeeId: 4,
@@ -280,20 +282,57 @@ describe("organisation settings and scope grants", () => {
     });
     expect(await store.grants(4, "admin")).toEqual(response);
     expect((await store.scope("other")).orgUnitIds).toEqual([1, 2]);
-    expect(await store.replaceGrants(4, [], "admin")).toEqual({ employeeId: 4, grants: [] });
+    expect(
+      await store.replaceGrants(4, [], "admin", [{ orgUnitId: 1, includeDescendants: true }], {
+        actorEmployeeId: 5,
+        revision: 2,
+      })
+    ).toEqual({ employeeId: 4, grants: [] });
     expect((await store.scope("other")).orgUnitIds).toEqual([]);
     expect(fixture.rows.employees).toEqual(employeesBefore);
     expect(fixture.rows.audit_events).toHaveLength(2);
   });
 
+  it("rejects stale scope replacement and neither audits nor revises a reviewed no-op", async () => {
+    const { createOrganisationStore } = await import("../organisation.js");
+    const store = createOrganisationStore(connection());
+    const first = { orgUnitId: 1, includeDescendants: false };
+    const second = { orgUnitId: 2, includeDescendants: true };
+    const changed = await store.replaceGrants(4, [second, first], "admin", [], {
+      actorEmployeeId: 5,
+      revision: 1,
+    });
+    const after = structuredClone(fixture.rows);
+    await expect(
+      store.replaceGrants(4, [], "admin", [], { actorEmployeeId: 5, revision: 2 })
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "org_scopes_conflict",
+    });
+    await expect(
+      store.replaceGrants(4, [first, second], "admin", [second, first], {
+        actorEmployeeId: 5,
+        revision: 2,
+      })
+    ).resolves.toEqual(changed);
+    expect(fixture.rows).toEqual(after);
+  });
+
   it("rejects self, malformed, duplicate, missing and non-admin grants using current locked authority", async () => {
     const { createOrganisationStore } = await import("../organisation.js");
     const store = createOrganisationStore(connection());
-    await expect(store.replaceGrants(5, [], "admin")).rejects.toMatchObject({ status: 403 });
     await expect(
-      store.replaceGrants(4, [{ orgUnitId: 999, includeDescendants: false }], "admin")
+      store.replaceGrants(5, [], "admin", [], { actorEmployeeId: 5, revision: 1 })
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      store.replaceGrants(4, [{ orgUnitId: 999, includeDescendants: false }], "admin", [], {
+        actorEmployeeId: 5,
+        revision: 1,
+      })
     ).rejects.toMatchObject({ status: 400 });
-    await expect(store.replaceGrants(999, [], "admin")).rejects.toMatchObject({ status: 404 });
+    await expect(
+      store.replaceGrants(999, [], "admin", [], { actorEmployeeId: 5, revision: 1 })
+    ).rejects.toMatchObject({ status: 404 });
     await expect(
       store.replaceGrants(
         4,
@@ -301,17 +340,25 @@ describe("organisation settings and scope grants", () => {
           { orgUnitId: 1, includeDescendants: true },
           { orgUnitId: 1, includeDescendants: false },
         ],
-        "admin"
+        "admin",
+        [],
+        { actorEmployeeId: 5, revision: 1 }
       )
     ).rejects.toMatchObject({ status: 400 });
     await expect(store.grants(4, "chief")).rejects.toMatchObject({ status: 403 });
-    await expect(store.replaceGrants(4, [], "chief")).rejects.toMatchObject({ status: 403 });
+    await expect(
+      store.replaceGrants(4, [], "chief", [], { actorEmployeeId: 5, revision: 1 })
+    ).rejects.toMatchObject({ status: 403 });
     await store.adminData("admin"); // an earlier authorised request is not write authority
     fixture.rows.employees![4]!.securityRole = "manager";
-    await expect(store.replaceGrants(4, [], "admin")).rejects.toMatchObject({ status: 403 });
+    await expect(
+      store.replaceGrants(4, [], "admin", [], { actorEmployeeId: 5, revision: 1 })
+    ).rejects.toMatchObject({ status: 403 });
     fixture.rows.employees![4]!.securityRole = "admin";
     fixture.rows.employees![4]!.disabled = true;
-    await expect(store.replaceGrants(4, [], "admin")).rejects.toMatchObject({ status: 403 });
+    await expect(
+      store.replaceGrants(4, [], "admin", [], { actorEmployeeId: 5, revision: 1 })
+    ).rejects.toMatchObject({ status: 403 });
     expect(fixture.rows.employee_org_scope_grants).toEqual([]);
     expect(fixture.rows.audit_events ?? []).toEqual([]);
   });
@@ -319,13 +366,40 @@ describe("organisation settings and scope grants", () => {
   it("rolls back both revoked grants and replacement if the metadata audit fails", async () => {
     const { createOrganisationStore } = await import("../organisation.js");
     const store = createOrganisationStore(connection());
-    await store.replaceGrants(4, [{ orgUnitId: 1, includeDescendants: true }], "admin");
+    const original = [{ orgUnitId: 1, includeDescendants: true }];
+    await store.replaceGrants(4, original, "admin", [], { actorEmployeeId: 5, revision: 1 });
     const before = structuredClone(fixture.rows);
     fixture.failInsertsInto("audit_events");
     await expect(
-      store.replaceGrants(4, [{ orgUnitId: 3, includeDescendants: false }], "admin")
+      store.replaceGrants(4, [{ orgUnitId: 3, includeDescendants: false }], "admin", original, {
+        actorEmployeeId: 5,
+        revision: 2,
+      })
     ).rejects.toThrow("simulated storage failure");
     expect(fixture.rows).toEqual(before);
+  });
+  it("rejects a legacy replacement after a reviewed descendant moves, with no grant write", async () => {
+    const { createOrganisationStore } = await import("../organisation.js");
+    const store = createOrganisationStore(connection());
+    const grant = { orgUnitId: 1, includeDescendants: true };
+    await store.replaceGrants(4, [grant], "admin", [], { actorEmployeeId: 5, revision: 1 });
+    const snapshot = await store.scopeReview(4, "admin");
+    expect(snapshot).toEqual({
+      employeeId: 4,
+      units: fixture.rows.org_units,
+      grants: [{ ...grant, employeeId: 4 }],
+      authority: { actorEmployeeId: 5, revision: 2 },
+    });
+    await store.updateUnit(2, { name: "Moved", parentId: null }, "admin");
+    const before = structuredClone(fixture.rows);
+    await expect(
+      store.replaceGrants(4, [grant], "admin", [grant], snapshot.authority)
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      store.replaceGrants(4, [], "admin", [grant], { actorEmployeeId: 4, revision: 3 })
+    ).rejects.toMatchObject({ status: 409 });
+    expect(fixture.rows).toEqual(before);
+    await expect(store.scopeReview(4, "chief")).rejects.toMatchObject({ status: 403 });
   });
 });
 
@@ -393,12 +467,16 @@ describe("fresh organisation scope", () => {
     const scope = await loadOrganisationScope(connection(), "chief");
     expect(scope).toEqual({
       actorEmployeeId: 1,
+      baseRole: "manager",
+      specialistAssignments: [],
       isAdministrator: false,
       employeeIds: [1, 2, 3, ...Array.from({ length: 15 }, (_, i) => i + 6)],
       orgUnitIds: [],
     });
     expect(await loadOrganisationScope(connection(), "other")).toEqual({
       actorEmployeeId: 4,
+      baseRole: "recruiter",
+      specialistAssignments: [],
       isAdministrator: false,
       employeeIds: [4],
       orgUnitIds: [],

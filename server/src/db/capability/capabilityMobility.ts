@@ -9,7 +9,7 @@ import { db } from "../index.js";
 import { enrichFrameworkSnapshots } from "./capabilitySnapshotCodes.js";
 import {
   auditEvents,
-  capabilityMobilityCoordinators,
+  capabilityMobilityCoordinatorDepartments,
   capabilityMobilityInterests,
   competencies,
   competencyFrameworkVersions,
@@ -114,10 +114,7 @@ async function roleCatalogue(
     };
   });
 }
-async function readInterests(
-  tx: Transaction,
-  where: SQL | undefined
-): Promise<CapabilityMobilityInterest[]> {
+async function readInterests(tx: Transaction, where: SQL): Promise<CapabilityMobilityInterest[]> {
   const rows = await tx
     .select({
       interest: capabilityMobilityInterests,
@@ -206,8 +203,8 @@ export function createCapabilityMobilityStore(database: Database = db) {
           throw notFound();
         // All relevant employees first, ascending. Scope/role/interest reads may
         // wait but may NEVER discover and acquire a new employee afterwards.
-        await tx
-          .select({ id: employees.id })
+        const participants = await tx
+          .select({ id: employees.id, orgUnitId: employees.orgUnitId })
           .from(employees)
           .where(
             inArray(
@@ -219,10 +216,17 @@ export function createCapabilityMobilityStore(database: Database = db) {
           .for("update");
         const actor = await actorFrom(tx, username);
         if (command !== "withdraw") {
+          const subject = participants.find((person) => person.id === before.employeeId);
+          if (!subject) throw notFound();
           const [appointment] = await tx
-            .select()
-            .from(capabilityMobilityCoordinators)
-            .where(eq(capabilityMobilityCoordinators.employeeId, actor.employeeId))
+            .select({ orgUnitId: capabilityMobilityCoordinatorDepartments.orgUnitId })
+            .from(capabilityMobilityCoordinatorDepartments)
+            .where(
+              and(
+                eq(capabilityMobilityCoordinatorDepartments.employeeId, actor.employeeId),
+                eq(capabilityMobilityCoordinatorDepartments.orgUnitId, subject.orgUnitId)
+              )
+            )
             .for("share");
           if (!appointment) throw notFound();
         }
@@ -349,18 +353,19 @@ export function createCapabilityMobilityStore(database: Database = db) {
       return database.transaction(
         async (tx) => {
           const actor = await actorFrom(tx, username);
-          if (scope === "inbox") {
-            const [appointment] = await tx
-              .select()
-              .from(capabilityMobilityCoordinators)
-              .where(eq(capabilityMobilityCoordinators.employeeId, actor.employeeId));
-            if (!appointment) throw notFound();
-          }
+          if (scope === "own")
+            return readInterests(tx, eq(capabilityMobilityInterests.employeeId, actor.employeeId));
+          const departments = await tx
+            .select({ id: capabilityMobilityCoordinatorDepartments.orgUnitId })
+            .from(capabilityMobilityCoordinatorDepartments)
+            .where(eq(capabilityMobilityCoordinatorDepartments.employeeId, actor.employeeId));
+          if (!departments.length) throw notFound();
           return readInterests(
             tx,
-            scope === "own"
-              ? eq(capabilityMobilityInterests.employeeId, actor.employeeId)
-              : undefined
+            inArray(
+              employees.orgUnitId,
+              departments.map(({ id }) => id)
+            )
           );
         },
         { isolationLevel: "repeatable read", accessMode: "read only" }

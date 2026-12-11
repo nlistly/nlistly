@@ -1,45 +1,54 @@
-# Nlistly
+# <img src="client/public/icons/nlistly-192.png" width="36" height="36" alt=""> Nlistly
 
-Nlistly brings recruitment, workforce planning and employee development into one application.
+Nlistly is an open-source, self-hosted workforce app for organisations that hire people, bring them into teams and help them grow into new roles.
 
-- **Recruitment:** requisitions and applicants, screening, interview scheduling, private panel notes and scoring, review decisions and offers.
-- **Workforce:** employees, departments, teams, job roles and reporting lines. Employee histories show who changed what and when.
-- **Capability:** competency frameworks, self and reviewer assessments, final decisions, qualification awards, a shared skills catalogue and development plans.
-- **Data:** Workday requisition imports, historical competency assessment imports, scoped reporting and audited administrator backups.
-- **Notifications:** configurable email and independent opt-in browser notifications.
+When a recruiter marks an offer as accepted, Nlistly creates an induction record with the new hire’s planned start date. If it’s a graduate position, the hire also appears in graduate intake, where the programme coordinator can plan rotations with host teams. As employees look towards their next role, they can see which qualification it requires, choose skills to practise and track their development actions. When they’re ready, they can assess themselves against the published criteria and earn the qualification through a formal review.
+
+[Take the product tour](https://nlistly.com/) · [Browse the user guides](https://docs.nlistly.com/guides/) · [MIT licence](LICENSE)
+
+## Who uses Nlistly?
+
+- **Hiring teams** screen applicants and schedule interviews on a shared applicant board. Panel members draft their notes and scores privately, then publish their feedback so the hiring manager can compare candidates.
+- **Induction and graduate coordinators** organise starters into cohorts, track induction checklists and follow graduates through rotations to permanent placement.
+- **Team managers** can see who works where, follow reporting lines and check which people on their team hold the qualification their role requires.
+- **Discipline leads** define what it takes to earn a qualification. Employees and reviewers use those same criteria during an assessment.
+- **Employees** can record their skills, choose a career target and track development actions. They can also share interest in an internal role privately with their department’s mobility coordinators.
+
+Teams with existing records can import Workday requisitions from CSV and bring in historical competency assessments from workbooks.
 
 ## Deploy
 
-Use Docker Compose, an external **PostgreSQL 18** database with ICU support, an LDAP directory or SAML 2.0 identity provider, and an HTTPS reverse proxy. Run one API instance: sessions and SAML sign-in state are process-local.
+Docker Compose builds the web app and API into one image. Run a single instance behind an HTTPS reverse proxy. From a fresh clone, copy [`.env.example`](.env.example) to `.env`.
 
-1. Provision an empty database and a dedicated service account login that can create and own its application objects.
-2. Copy [`.env.example`](.env.example) to `.env`. Set the five `DATABASE_*` connection settings, or remove those entries and use `DATABASE_URL` instead. Use the database address reachable from the container. Set a strong `SESSION_SECRET`, a separate random `INSTALLATION_TOKEN` of at least 32 characters and the deployment's identity settings.
-3. Run `docker compose up -d --build`. Compose binds to `127.0.0.1:8080` by default; `PUBLISH_PORT` changes the host port. Point the HTTPS proxy at that port, preserve the public Host, and overwrite forwarded headers. Set `TRUST_PROXY=1` for exactly one trusted TLS-terminating proxy; leave it disabled otherwise.
-4. Open `/setup` at the public HTTPS origin. Unlock the installer, check the database, choose the organisation and scheduling timezone, confirm the exact database name, then verify and confirm the first administrator. Remove `INSTALLATION_TOKEN` and recreate the container after setup.
+### Database setup
 
-### Sign-in and notifications
+Create an empty PostgreSQL 18 database with ICU support and a dedicated account that can create and own its objects. Set the database connection in `.env` using a host the container can reach.
 
-- Set `AUTH_PROVIDER=ldap` for directory sign-in and use LDAPS for production. Set `AUTH_PROVIDER=saml` for organisation SSO. In SAML mode, register `/api/auth/saml/metadata` with the IdP and use the exact public `SAML_APP_URL`; Nlistly requires signed assertions and application-initiated sign-in. Directory identities are matched to employee namecodes, and application roles are assigned in Nlistly, not inferred from the IdP.
-- Email is disabled by default. Live delivery uses Microsoft 365 SMTP with `SMTP.SendAsApp` and sender-mailbox permissions. Browser alerts require HTTPS and the `PUSH_*` settings in `.env.example`, including a persistent VAPID key pair. Enable notifications per browser under **User → Notifications**.
+<a id="sign-in-and-notifications"></a>
+
+### Authentication
+
+Set `AUTH_PROVIDER` to `ldap` for directory sign-in over LDAPS or `saml` for SAML 2.0 single sign-on. Set a strong `SESSION_SECRET` and a separate random `INSTALLATION_TOKEN` of at least 32 characters. For a single trusted TLS-terminating proxy, set `TRUST_PROXY=1`.
+
+### First run
+
+```sh
+docker compose up -d --build
+```
+
+Point the proxy at `127.0.0.1:8080` (the default). Open `/setup` on your public HTTPS site and follow the installer to confirm the first administrator. Remove `INSTALLATION_TOKEN` from `.env`, then run `docker compose up -d --force-recreate`.
+
+For database provisioning, sign-in, optional notifications, backups and upgrades, see the [installation guide](https://docs.nlistly.com/installation/).
 
 ## Develop
 
-Use Node.js 24.15+ and a dedicated development database. For local development, configure `.env` with your own development database and identity provider. The Vue/Vuetify client is in `client/`, the Express/Drizzle API in `server/`, and common contracts in `shared/`.
+To build from source, use Node.js 24.15 or later in the 24.x line and npm 10 or later.
 
 ```sh
+git clone https://github.com/nlistly/nlistly.git
+cd nlistly
 npm ci
-npm run build --workspace shared
-npm run dev
-```
-
-Vite serves `http://localhost:5173` and proxies `/api` to port 3000. Use an HTTPS origin when working on SAML.
-
-```sh
-npm run format
-npm run lint
-npm run typecheck
-npm test
 npm run build
 ```
 
-The default tests do not require a configured database. PostgreSQL integration tests are opt-in and must point to an owned, disposable PostgreSQL 18 fixture.
+The build compiles the shared TypeScript package, the Express API and the Vue client. To run locally, configure `.env` for your development database and identity provider, then run `npm run dev` and open `http://localhost:5173`. [Developer guide](https://docs.nlistly.com/developers/).

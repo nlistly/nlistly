@@ -19,8 +19,8 @@
       </template>
       <v-card-text>
         <p class="mb-4 text-body-medium text-medium-emphasis">
-          Private expressions of interest are shared only with the employee and appointed central
-          mobility coordinators. They are not applications or role assignments.
+          This inbox shows private expressions of interest from employees currently in your
+          appointed departments. Employees can see the notes on their own interests.
         </p>
         <v-row density="compact" class="mb-0">
           <v-col cols="12" sm="8">
@@ -169,7 +169,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { CapabilityMobilityInterest } from "@nlistly/shared";
 import {
   CapabilityRequestError,
@@ -181,9 +181,14 @@ import LoadingIndicator from "@/components/common/LoadingIndicator.vue";
 import NoticeMessage from "@/components/common/NoticeMessage.vue";
 import CapabilityStatus from "@/components/capability/CapabilityStatus.vue";
 import { capabilityStateLabel } from "@/lib/capability/capabilityDisplay";
+import { useCurrentUser } from "@/composables/platform/useCurrentUser";
 const capability = useCapability();
+const session = useCurrentUser();
 const appointed = computed(
-  () => capability?.contextCurrent.value && capability.context.value?.mobilityCoordinator === true
+  () =>
+    capability?.contextCurrent.value &&
+    capability.context.value?.mobilityCoordinator === true &&
+    capability.context.value.employeeId === session.employeeId.value
 );
 const interests = ref<CapabilityMobilityInterest[]>([]);
 const search = ref<string | null>("");
@@ -230,11 +235,15 @@ const commandAvailable = computed(
       ? selected.value.state === "submitted"
       : ["submitted", "acknowledged"].includes(selected.value.state))
 );
-function clearPrivate() {
-  interests.value = [];
+function clearRecord() {
+  if (selected.value && note.value === (selected.value.coordinatorNote ?? "")) note.value = "";
   selected.value = null;
   compared.value = null;
   needsCompare.value = true;
+}
+function clearPrivate() {
+  interests.value = [];
+  clearRecord();
 }
 function handleFailure(cause: unknown) {
   if (cause instanceof CapabilityRequestError && [403, 404].includes(cause.status)) {
@@ -273,27 +282,30 @@ async function readInbox() {
     );
     if (request !== generation || !appointed.value)
       throw new Error("Appointment changed during the read. Refresh and compare.");
+    if (dialogOpen.value && !result.some((row) => row.id === targetId.value)) clearRecord();
     interests.value = result;
     scopeDenied.value = false;
     return result;
   } catch (cause) {
-    handleFailure(cause);
+    if (request === generation) handleFailure(cause);
     throw cause;
   }
 }
 async function finishCommand() {
   if (!appointed.value) return;
+  const request = generation;
   busy.value = true;
   commandError.value = "";
   try {
     const rows = await readInbox();
+    if (request !== generation) return;
     if (!rows.some((i) => i.id === targetId.value && i.version >= (savedVersion.value ?? 0)))
       throw new Error("Saved command is not available in the canonical inbox. Retry the read.");
     dialogOpen.value = false;
   } catch (cause) {
-    commandError.value = handleFailure(cause);
+    if (request === generation) commandError.value = handleFailure(cause);
   } finally {
-    busy.value = false;
+    if (request === generation) busy.value = false;
   }
 }
 async function saveCommand() {
@@ -308,6 +320,7 @@ async function saveCommand() {
     !commandAvailable.value
   )
     return;
+  const request = generation;
   busy.value = true;
   commandError.value = "";
   try {
@@ -316,30 +329,34 @@ async function saveCommand() {
       "POST",
       { note: note.value.trim(), version: selected.value.version }
     );
+    if (request !== generation || !appointed.value) return;
     commandSaved.value = true;
     savedVersion.value = result.version;
     if (appointed.value)
       interests.value = interests.value.map((i) => (i.id === result.id ? result : i));
   } catch (cause) {
+    if (request !== generation) return;
     needsCompare.value = true;
     commandError.value = handleFailure(cause);
   } finally {
-    busy.value = false;
+    if (request === generation) busy.value = false;
   }
-  if (commandSaved.value) await finishCommand();
+  if (request === generation && commandSaved.value) await finishCommand();
 }
 async function compareCommand() {
   if (!appointed.value || busy.value || targetId.value === null) return;
+  const request = generation;
   busy.value = true;
   compared.value = null;
   try {
     const rows = await readInbox();
+    if (request !== generation) return;
     compared.value = rows.find((i) => i.id === targetId.value) ?? null;
     if (!compared.value) throw new Error("Interest is no longer available. Your note is retained.");
   } catch (cause) {
-    commandError.value = handleFailure(cause);
+    if (request === generation) commandError.value = handleFailure(cause);
   } finally {
-    busy.value = false;
+    if (request === generation) busy.value = false;
   }
 }
 function adoptCommand() {
@@ -360,24 +377,50 @@ const headers = [
 ];
 async function load() {
   const request = ++generation;
-  interests.value = [];
+  const prior = selected.value;
+  const priorNoteWasUnchanged = prior && note.value === (prior.coordinatorNote ?? "");
+  const canResume = !needsCompare.value;
+  clearPrivate();
+  busy.value = false;
   if (!appointed.value) {
-    clearPrivate();
     loading.value = false;
     return;
   }
   loading.value = true;
   error.value = "";
   try {
-    await readInbox();
+    const rows = await readInbox();
+    if (request !== generation || !prior || !dialogOpen.value || targetId.value !== prior.id)
+      return;
+    const current = rows.find((row) => row.id === prior.id && row.version === prior.version);
+    if (current && canResume) {
+      selected.value = current;
+      if (priorNoteWasUnchanged) note.value = current.coordinatorNote ?? "";
+      needsCompare.value = false;
+    }
   } catch (cause) {
     if (request === generation) error.value = handleFailure(cause);
   } finally {
     if (request === generation) loading.value = false;
   }
 }
-watch(appointed, load, { immediate: true });
+watch(
+  [appointed, session.sessionRevision, session.employeeId],
+  ([, revision, employeeId], [, previousRevision, previousEmployeeId]) => {
+    if (revision !== previousRevision || employeeId !== previousEmployeeId) {
+      cancelCommand();
+      clearFilters();
+    }
+    void load();
+  },
+  { immediate: true, flush: "sync" }
+);
+function refreshWhenVisible() {
+  if (document.visibilityState === "visible" && appointed.value && !busy.value) void load();
+}
+onMounted(() => document.addEventListener("visibilitychange", refreshWhenVisible));
 onBeforeUnmount(() => {
   generation++;
+  document.removeEventListener("visibilitychange", refreshWhenVisible);
 });
 </script>

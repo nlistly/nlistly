@@ -57,7 +57,10 @@ describe.skipIf(!url)("capability employee-reference persistence", () => {
       .post("/api/capability/mobility/interests")
       .send({ roleId: 20, message: "Private interest" })
       .expect(201);
-    await f.appointments.replaceMobilityCoordinators([2], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 2, departmentIds: [1] }],
+      "admin"
+    );
     const manager = await f.agent("manager");
     const exception = (
       await manager

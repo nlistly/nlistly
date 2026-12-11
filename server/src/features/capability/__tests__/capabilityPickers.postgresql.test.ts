@@ -184,12 +184,17 @@ describe.skipIf(!url)(
         const stale = await snapshot();
         await admin
           .put("/api/capability/appointments/disciplines/20")
-          .send({ employeeId: 5 })
+          .send({ employeeId: 5, expectedLeadEmployeeId: null })
           .expect(409);
         await admin
-          .put("/api/capability/appointments/mobility")
-          .send({ employeeIds: [5] })
-          .expect(409);
+          .patch("/api/employees/5/security-role")
+          .send({
+            securityRole: "user",
+            expected: { securityRole: "user", specialistAssignments: [] },
+            mobilityCoordinator: { expected: [], selected: [1] },
+          })
+          .expect(409)
+          .expect(({ body }) => expect(body.code).toBe("invalid_appointment"));
         expect(await snapshot()).toEqual(stale);
       } finally {
         await f.pool.query("UPDATE employees SET disabled=false WHERE id=5");

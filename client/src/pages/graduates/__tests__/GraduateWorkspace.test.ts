@@ -22,6 +22,7 @@ const settingsRevision = ref(0);
 vi.mock("@/composables/platform/useCurrentUser", () => ({
   useCurrentUser: () => ({
     employeeId: settingsEmployeeId,
+    user: ref(null),
     sessionRevision: settingsRevision,
     role: settingsRole,
     can: (permission: Parameters<typeof hasPermission>[1]) =>
@@ -81,7 +82,7 @@ function mountWorkspace() {
   });
 }
 
-it("routes only graduate coordinators and administrators to the workspace", () => {
+it("routes graduate coordinators, managers and administrators to the workspace", () => {
   const route = appRoutes().find((route) => route.path === "/graduates");
   const main = readFileSync("src/main.ts", "utf8");
   expect(main).toMatch(/path: "\/graduates",\s+component: GraduateWorkspace,/);
@@ -90,7 +91,9 @@ it("routes only graduate coordinators and administrators to the workspace", () =
   expect(meta).toMatchObject({ requiresAuth: true, requiresPermission: "manage:graduates" });
   for (const role of ["user", "manager", "recruiter", "induction", "graduate", "admin"] as const) {
     const result = resolveGuardDecision({ role, firstName: "Test" }, false, meta ?? {});
-    expect(result.kind).toBe(role === "graduate" || role === "admin" ? "allow" : "redirect");
+    expect(result.kind).toBe(
+      role === "graduate" || role === "admin" || role === "manager" ? "allow" : "redirect"
+    );
   }
 });
 

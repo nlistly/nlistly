@@ -119,12 +119,17 @@ test(
       INSERT INTO disciplines(name) VALUES ('Software');
       INSERT INTO competencies(name,"disciplineId") VALUES ('SwSER',1);
       INSERT INTO pay_bands(name) VALUES ('Fixture band');
-      INSERT INTO roles(name,title,"payBandId","competencyId") VALUES ('Fixture role','Fixture role',1,1);
+      INSERT INTO roles(name,title,"payBandId","competencyId") VALUES ('Configured role','Fixture role',1,1),('Other role','Other role',1,1);
+      INSERT INTO role_capability_settings("roleId","competencyRequirementRevision","analyticsBenchmarkRevision","analyticsBenchmarkSettings")
+        VALUES (1,3,8,'[{"criterionId":7,"targetRank":2}]');
       ALTER SEQUENCE capability_criteria_id_seq INCREMENT BY 7;
       ALTER SEQUENCE competency_framework_versions_id_seq INCREMENT BY 7;
     `);
       const originalEmployees = (await fixture.pool.query("SELECT * FROM employees ORDER BY id"))
         .rows;
+      const roleSettings = async () =>
+        (await fixture.pool.query('SELECT * FROM role_capability_settings ORDER BY "roleId"')).rows;
+      const originalSettings = await roleSettings();
       const apply = (components = false) =>
         spawnSync(
           process.execPath,
@@ -164,6 +169,7 @@ test(
       const result = JSON.parse(first.stdout);
       assert.equal(result.committedTargetsVerified, true);
       assert.equal(result.employeeAssessmentsImported, false);
+      assert.deepEqual(await roleSettings(), originalSettings);
       const snapshot = async () =>
         Promise.all(
           [
@@ -171,7 +177,6 @@ test(
             "capability_criteria",
             "competency_framework_versions",
             "historical_capability_mappings",
-            "role_capability_settings",
           ].map(
             async (table) =>
               (
@@ -184,7 +189,7 @@ test(
       const definitions = await snapshot();
       const second = apply();
       assert.equal(second.status, 0, second.stderr);
-      assert.equal(JSON.parse(second.stdout).benchmarkUpdates, 0);
+      assert.deepEqual(await roleSettings(), originalSettings);
       assert.deepEqual(await snapshot(), definitions);
       assert.deepEqual(
         (await fixture.pool.query("SELECT * FROM employees ORDER BY id")).rows,

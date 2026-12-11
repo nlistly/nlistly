@@ -4,7 +4,7 @@ import { audit, linkedEmployee, type Tx } from "../induction/common.js";
 import { createManualStarter } from "../induction/intake.js";
 import { dates } from "../induction/read.js";
 import * as s from "../schema.js";
-import { fail, graduateAudit } from "./common.js";
+import { fail, graduateAudit, graduateDepartment } from "./common.js";
 
 const i = s.inductions;
 const g = s.graduates;
@@ -61,12 +61,14 @@ export async function assignGraduateInductionCohort(
   const [graduate] = await tx
     .select({ ...getTableColumns(g), assignmentRecorded: graduateCohortAssignmentRecorded(g.id) })
     .from(g)
-    .where(eq(g.id, id))
+    .where(and(eq(g.id, id), graduateDepartment()))
     .for("update");
   if (!graduate) fail(404, "graduate_not_found", "Graduate not found.");
   if (graduate.withdrawnAt !== null)
     fail(409, "graduate_withdrawn", "A withdrawn graduate cannot enroll into induction.");
 
+  // Pinned programme scope authorizes this one action on the matching source run.
+  // It does not grant access to the induction workspace or to other starters.
   const [run] = await tx
     .select()
     .from(i)

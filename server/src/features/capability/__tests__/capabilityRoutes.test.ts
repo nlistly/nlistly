@@ -167,15 +167,28 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)(
       await admin
         .put("/api/capability/appointments/disciplines/10")
         .send({ employeeId: 2 })
+        .expect(400);
+      await admin
+        .put("/api/capability/appointments/disciplines/10")
+        .send({ employeeId: 2, expectedLeadEmployeeId: null })
         .expect(200);
+      await admin
+        .put("/api/capability/appointments/disciplines/10")
+        .send({ employeeId: null, expectedLeadEmployeeId: null })
+        .expect(409)
+        .expect(({ body }) => expect(body.code).toBe("discipline_lead_conflict"));
       await admin
         .put("/api/capability/appointments/teams/10")
         .send({ employeeIds: [2] })
         .expect(404);
       await fixture.pool.query('UPDATE employees SET "lineManagerId"=2 WHERE id=1');
       await admin
-        .put("/api/capability/appointments/mobility")
-        .send({ employeeIds: [2] })
+        .patch("/api/employees/2/security-role")
+        .send({
+          securityRole: "user",
+          expected: { securityRole: "user", specialistAssignments: [] },
+          mobilityCoordinator: { expected: [], selected: [1] },
+        })
         .expect(200);
       expect((await lead.get("/api/capability/context")).body).toMatchObject({
         disciplineIds: [10],
@@ -187,10 +200,13 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)(
         disciplineLeads: [{ disciplineId: 10, employeeId: 2 }],
         teamLeads: [{ teamId: 10, employeeId: 2 }],
         mobilityCoordinatorIds: [2],
+        mobilityCoordinators: [
+          { employeeId: 2, name: "Fixture Lead", appEnabled: true, departmentIds: [1] },
+        ],
       });
       await admin
         .put("/api/capability/appointments/disciplines/10")
-        .send({ employeeId: null })
+        .send({ employeeId: null, expectedLeadEmployeeId: 2 })
         .expect(204);
       await admin
         .put("/api/capability/appointments/teams/10")
@@ -198,9 +214,13 @@ describe.skipIf(!process.env.POSTGRES_TEST_DATABASE_URL)(
         .expect(404);
       await fixture.pool.query('UPDATE employees SET "lineManagerId"=NULL WHERE id=1');
       await admin
-        .put("/api/capability/appointments/mobility")
-        .send({ employeeIds: [] })
-        .expect(204);
+        .patch("/api/employees/2/security-role")
+        .send({
+          securityRole: "user",
+          expected: { securityRole: "user", specialistAssignments: [] },
+          mobilityCoordinator: { expected: [1], selected: [] },
+        })
+        .expect(200);
       expect((await lead.get("/api/capability/context")).body).toMatchObject({
         disciplineIds: [],
         teamIds: [],

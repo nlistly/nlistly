@@ -167,7 +167,10 @@ describe.skipIf(!url)("private mobility on real PostgreSQL and authenticated HTT
       expect(JSON.stringify(records)).not.toContain("Private interest sentinel");
       await client.get(`/api/capability/mobility/interests/${own[0].id}`).expect(404);
     }
-    await f.appointments.replaceMobilityCoordinators([3], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 3, departmentIds: [1] }],
+      "admin"
+    );
     const inbox = (await lead.get("/api/capability/mobility/interests?scope=inbox").expect(200))
       .body;
     expect(inbox).toHaveLength(2);
@@ -195,7 +198,10 @@ describe.skipIf(!url)("private mobility on real PostgreSQL and authenticated HTT
   });
   it("acknowledges closes and withdraws interests without assigning roles or creating applications", async () => {
     await role(40);
-    await f.appointments.replaceMobilityCoordinators([3], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 3, departmentIds: [1] }],
+      "admin"
+    );
     await f.pool.query("INSERT INTO teams (id,name) VALUES (90,'Existing assignment')");
     await f.pool.query('UPDATE employees SET "roleId"=40,"teamId"=90 WHERE id=1');
     await f.pool.query(
@@ -357,7 +363,10 @@ describe.skipIf(!url)("private mobility on real PostgreSQL and authenticated HTT
   });
   it("strictly validates mobility commands and never accepts caller identity or state", async () => {
     await role(50);
-    await f.appointments.replaceMobilityCoordinators([3], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 3, departmentIds: [1] }],
+      "admin"
+    );
     const subject = await f.agent("subject");
     const lead = await f.agent("lead");
     const input = { roleId: 50, message: "Valid" };
@@ -440,7 +449,10 @@ describe.skipIf(!url)("private mobility on real PostgreSQL and authenticated HTT
   });
   it("rolls back every interest mutation when its metadata audit fails", async () => {
     await role(60);
-    await f.appointments.replaceMobilityCoordinators([3], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 3, departmentIds: [1] }],
+      "admin"
+    );
     const subject = await f.agent("subject");
     const lead = await f.agent("lead");
     const snapshot = async () => ({
@@ -497,7 +509,10 @@ describe.skipIf(!url)("private mobility on real PostgreSQL and authenticated HTT
   });
   it("serializes independent duplicate submissions and competing terminal commands with real lock waiters", async () => {
     await role(70);
-    await f.appointments.replaceMobilityCoordinators([3], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 3, departmentIds: [1] }],
+      "admin"
+    );
     const subject = await f.agent("subject");
     const second = await f.agent("subject");
     const lead = await f.agent("lead");
@@ -559,7 +574,10 @@ describe.skipIf(!url)("private mobility on real PostgreSQL and authenticated HTT
   });
   it("rechecks revoked coordinators and disabled subjects after actual employee lock waits", async () => {
     await role(80);
-    await f.appointments.replaceMobilityCoordinators([3], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 3, departmentIds: [1] }],
+      "admin"
+    );
     const subject = await f.agent("subject");
     const lead = await f.agent("lead");
     const created = (
@@ -601,7 +619,10 @@ describe.skipIf(!url)("private mobility on real PostgreSQL and authenticated HTT
     expect((await withdraw).status).toBe(403);
     await f.pool.query("UPDATE employees SET disabled=false WHERE id=1");
     expect((await subject.get("/api/capability/mobility/interests")).body).toContainEqual(created);
-    await f.appointments.replaceMobilityCoordinators([3], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 3, departmentIds: [1] }],
+      "admin"
+    );
     const coordinator = await f.pool.connect();
     await coordinator.query("BEGIN");
     await coordinator.query("SELECT id FROM employees WHERE id=3 FOR UPDATE");
@@ -622,7 +643,10 @@ describe.skipIf(!url)("private mobility on real PostgreSQL and authenticated HTT
   });
   it("uses one current-authority inbox snapshot across an independent note and appointment commit", async () => {
     await role(90);
-    await f.appointments.replaceMobilityCoordinators([3], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 3, departmentIds: [1] }],
+      "admin"
+    );
     const created = (
       await (
         await f.agent("subject")
@@ -677,9 +701,277 @@ describe.skipIf(!url)("private mobility on real PostgreSQL and authenticated HTT
       /for update|for share|competency_reviews|capability_development_actions/
     );
     await client.get("/api/capability/mobility/interests?scope=inbox").expect(404);
-    await f.appointments.replaceMobilityCoordinators([3], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 3, departmentIds: [1] }],
+      "admin"
+    );
     expect(
       (await client.get("/api/capability/mobility/interests?scope=inbox")).body
     ).toContainEqual({ ...created, coordinatorNote: "After snapshot", version: 2 });
+  });
+  it("rejects a nameless appointment and keeps a retained row visible as inactive", async () => {
+    const admin = await f.agent("admin");
+    const route = "/api/employees/5/security-role";
+    const save = (expected: number[], selected: number[]) =>
+      admin.patch(route).send({
+        securityRole: "user",
+        expected: { securityRole: "user", specialistAssignments: [] },
+        mobilityCoordinator: { expected, selected },
+      });
+    const roster = async () =>
+      (await f.pool.query('SELECT * FROM capability_mobility_coordinators ORDER BY "employeeId"'))
+        .rows;
+    const audits = async () => (await f.pool.query("SELECT * FROM audit_events ORDER BY id")).rows;
+    await f.appointments.replaceMobilityCoordinators([], "admin");
+    try {
+      await f.pool.query("UPDATE employees SET namecode=NULL WHERE id=5");
+      const before = await audits();
+      await save([], [1])
+        .expect(409)
+        .expect(({ body }) => expect(body.code).toBe("invalid_appointment"));
+      await expect(
+        f.appointments.replaceMobilityCoordinators([{ employeeId: 5, departmentIds: [1] }], "admin")
+      ).rejects.toMatchObject({
+        code: "invalid_appointment",
+      });
+      expect(await roster()).toEqual([]);
+      expect(await audits()).toEqual(before);
+      await f.pool.query("UPDATE employees SET namecode='replacement' WHERE id=5");
+      await f.appointments.replaceMobilityCoordinators(
+        [{ employeeId: 5, departmentIds: [1] }],
+        "admin"
+      );
+      const retained = await roster();
+      await f.pool.query("UPDATE employees SET namecode=NULL WHERE id=5");
+      await admin
+        .get("/api/capability/appointments")
+        .expect(200)
+        .expect(({ body }) =>
+          expect(body.mobilityCoordinators).toContainEqual({
+            employeeId: 5,
+            name: "Synthetic Replacement",
+            appEnabled: false,
+            departmentIds: [1],
+          })
+        );
+      const appointed = await audits();
+      await f.appointments.replaceMobilityCoordinators(
+        [{ employeeId: 5, departmentIds: [1] }],
+        "admin"
+      );
+      expect(await roster()).toEqual(retained);
+      expect(await audits()).toEqual(appointed);
+      await save([], [])
+        .expect(409)
+        .expect(({ body }) => expect(body.code).toBe("mobility_coordinator_conflict"));
+      expect(await audits()).toEqual(appointed);
+      await save([1], [1]).expect(200);
+      expect(await roster()).toEqual(retained);
+      expect((await audits()).slice(appointed.length)).toMatchObject([
+        { action: "security_role_changed" },
+      ]);
+      await save([1], []).expect(200);
+      expect(await roster()).toEqual([]);
+    } finally {
+      await f.pool.query("UPDATE employees SET namecode='replacement' WHERE id=5");
+      await f.appointments.replaceMobilityCoordinators([], "admin");
+    }
+  });
+
+  it("changes only the selected employee's private inbox authority through the access editor", async () => {
+    await role(31);
+    const admin = await f.agent("admin");
+    const lead = await f.agent("lead");
+    const replacement = await f.agent("replacement");
+    const subject = await f.agent("subject");
+    const inbox = "/api/capability/mobility/interests?scope=inbox";
+    const created = (
+      await subject
+        .post("/api/capability/mobility/interests")
+        .send({ roleId: 31, message: "Access editor fixture interest" })
+        .expect(201)
+    ).body;
+    const route = (id: number) => `/api/employees/${id}/security-role`;
+    const input = (expected: number[], selected: number[]) => ({
+      securityRole: "user",
+      expected: { securityRole: "user", specialistAssignments: [] },
+      mobilityCoordinator: { expected, selected },
+    });
+    const roster = async () =>
+      (await f.pool.query('SELECT * FROM capability_mobility_coordinators ORDER BY "employeeId"'))
+        .rows;
+    const snapshot = async () => ({
+      roster: await roster(),
+      employees: (await f.pool.query("SELECT * FROM employees ORDER BY id")).rows,
+      disciplines: (await f.pool.query("SELECT * FROM disciplines ORDER BY id")).rows,
+      audits: (await f.pool.query("SELECT * FROM audit_events ORDER BY id")).rows,
+    });
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 5, departmentIds: [1] }],
+      "admin"
+    );
+    try {
+      const [unrelated] = await roster();
+      const before = await snapshot();
+      await admin
+        .put("/api/capability/appointments/mobility")
+        .send({ employeeIds: [] })
+        .expect(404);
+      await lead
+        .patch(route(5))
+        .send(input([1], []))
+        .expect(403);
+      await lead.get("/api/capability/appointments").expect(403);
+      await admin
+        .patch(route(4))
+        .send(input([], [1]))
+        .expect(403);
+      await admin
+        .patch(route(7))
+        .send(input([], [1]))
+        .expect(409)
+        .expect(({ body }) => expect(body.code).toBe("invalid_appointment"));
+      await admin
+        .patch(route(8))
+        .send({
+          ...input([], [1]),
+          securityRole: null,
+          expected: { securityRole: null, specialistAssignments: [] },
+        })
+        .expect(409)
+        .expect(({ body }) => expect(body.code).toBe("invalid_appointment"));
+      await lead.get(inbox).expect(404);
+      await admin.get(inbox).expect(404);
+      expect(await snapshot()).toEqual(before);
+
+      await admin
+        .patch(route(3))
+        .send(input([], [1]))
+        .expect(200);
+      expect((await roster()).find((row) => Number(row.employeeId) === 5)).toEqual(unrelated);
+      await lead
+        .get(inbox)
+        .expect(200)
+        .expect(({ body }) => expect(body).toContainEqual(created));
+      await replacement.get(inbox).expect(200);
+      const action = (name: string) => `/api/capability/mobility/interests/${created.id}/${name}`;
+      await lead.post(action("acknowledge")).send({ version: 1, note: "Seen" }).expect(200);
+
+      const appointed = await snapshot();
+      expect(
+        appointed.audits.filter((row) => row.action === "mobility_coordinators_changed").at(-1)
+      ).toMatchObject({
+        entityType: "capability_mobility_coordinators",
+        details: { before: { departmentIds: [] }, after: { departmentIds: [1] } },
+      });
+      await admin
+        .patch(route(3))
+        .send({ ...input([], []), securityRole: "manager" })
+        .expect(409)
+        .expect(({ body }) => expect(body.code).toBe("mobility_coordinator_conflict"));
+      expect(await snapshot()).toEqual(appointed);
+      // Mobility changed first, then the stale discipline command rejects the whole save.
+      await admin
+        .patch(route(3))
+        .send({
+          ...input([1], []),
+          securityRole: "manager",
+          specialistAssignments: [{ role: "graduate", scope: "organisation", departmentIds: [] }],
+          disciplineLead: {
+            expected: [{ disciplineId: 10, leadEmployeeId: null }],
+            selected: [10],
+          },
+        })
+        .expect(409)
+        .expect(({ body }) => expect(body.code).toBe("discipline_lead_conflict"));
+      expect(await snapshot()).toEqual(appointed);
+
+      await admin
+        .patch(route(3))
+        .send(input([1], []))
+        .expect(200);
+      await lead.get(inbox).expect(404);
+      await lead.post(action("close")).send({ version: 2, note: "Closed" }).expect(404);
+      await replacement.post(action("close")).send({ version: 2, note: "Closed" }).expect(200);
+      expect(await roster()).toEqual([unrelated]);
+      await admin
+        .patch(route(3))
+        .send(input([], [1]))
+        .expect(200);
+      // An omitted command preserves membership even when app access is cleared.
+      await admin
+        .patch(route(3))
+        .send({
+          securityRole: null,
+          expected: { securityRole: "user", specialistAssignments: [] },
+        })
+        .expect(200);
+      expect((await roster()).map((row) => Number(row.employeeId))).toEqual([3, 5]);
+      const dormant = await snapshot();
+      const restore = {
+        securityRole: "user",
+        expected: { securityRole: null, specialistAssignments: [] },
+      };
+      await admin
+        .patch(route(3))
+        .send(restore)
+        .expect(409)
+        .expect(({ body }) => expect(body.code).toBe("mobility_coordinator_conflict"));
+      expect(await snapshot()).toEqual(dormant);
+      await lead.get(inbox).expect(403);
+      await admin
+        .patch(route(3))
+        .send({ ...restore, expected: { securityRole: "user", specialistAssignments: [] } })
+        .expect(409)
+        .expect(({ body }) => expect(body.code).toBe("security_access_conflict"));
+      expect(await snapshot()).toEqual(dormant);
+      await admin
+        .patch(route(3))
+        .send({
+          ...restore,
+          mobilityCoordinator: { expected: [], selected: [] },
+        })
+        .expect(409)
+        .expect(({ body }) => expect(body.code).toBe("mobility_coordinator_conflict"));
+      expect(await snapshot()).toEqual(dormant);
+      await admin
+        .patch(route(3))
+        .send({
+          ...restore,
+          mobilityCoordinator: { expected: [1], selected: [1] },
+        })
+        .expect(200);
+      expect(await roster()).toEqual(dormant.roster);
+      expect((await snapshot()).audits.slice(dormant.audits.length)).toMatchObject([
+        { action: "security_role_changed" },
+      ]);
+      await (await f.agent("lead")).get(inbox).expect(200);
+      await admin
+        .patch(route(3))
+        .send({
+          securityRole: null,
+          expected: { securityRole: "user", specialistAssignments: [] },
+        })
+        .expect(200);
+      await admin
+        .patch(route(3))
+        .send({
+          ...restore,
+          mobilityCoordinator: { expected: [1], selected: [] },
+        })
+        .expect(200);
+      await (await f.agent("lead")).get(inbox).expect(404);
+      expect(await roster()).toEqual([unrelated]);
+      await admin.patch(route(8)).send(restore).expect(200);
+      await admin
+        .patch(route(8))
+        .send({
+          securityRole: null,
+          expected: { securityRole: "user", specialistAssignments: [] },
+        })
+        .expect(200);
+    } finally {
+      await f.appointments.replaceMobilityCoordinators([], "admin");
+    }
   });
 });

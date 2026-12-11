@@ -75,6 +75,31 @@ describe("organisation SQL/transaction contract", () => {
     );
   });
 
+  it("returns the reviewed grants, hierarchy and revision inside one read-only snapshot", async () => {
+    const fixture = driverFixture();
+    fixture.rows.employee_org_scope_grants!.push({
+      employeeId: 9,
+      orgUnitId: 1,
+      includeDescendants: true,
+    });
+    expect(await createOrganisationStore(fixture.database).scopeReview(9, "actor")).toEqual({
+      employeeId: 9,
+      grants: fixture.rows.employee_org_scope_grants,
+      units: fixture.rows.org_units,
+      authority: { actorEmployeeId: 9, revision: 1 },
+    });
+    const sql = fixture.calls.map((call) => call.sql);
+    expect(sql.filter((statement) => /^(?:begin|commit|rollback)/.test(statement))).toEqual([
+      "begin isolation level repeatable read read only",
+      "commit",
+    ]);
+    expect(sql.at(-1)).toBe("commit");
+    for (const table of ["employee_org_scope_grants", "org_units", "organisation_control"])
+      expect(sql.slice(1, -1).some((statement) => statement.includes(`from "${table}"`))).toBe(
+        true
+      );
+  });
+
   it("generates singleton-first then primary-key-ordered graph locks on writes", async () => {
     const fixture = driverFixture();
     await fixture.database.transaction((tx) => loadOrganisationScope(tx, "actor", { lock: true }), {
@@ -94,7 +119,10 @@ describe("organisation SQL/transaction contract", () => {
       fixture.rows.employees![0]!.securityRole = "manager";
     });
     await expect(
-      createOrganisationStore(fixture.database).replaceGrants(10, [], "actor")
+      createOrganisationStore(fixture.database).replaceGrants(10, [], "actor", [], {
+        actorEmployeeId: 9,
+        revision: 1,
+      })
     ).rejects.toMatchObject({ status: 403 });
     expect(fixture.calls.slice(0, 1).map((call) => call.sql)).toEqual([
       "begin isolation level read committed read write",

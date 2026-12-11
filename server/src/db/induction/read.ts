@@ -1,3 +1,5 @@
+import { actionScope } from "../scope/actionScope.js";
+import { hasAccessPermission } from "@nlistly/shared";
 import { alias } from "drizzle-orm/pg-core";
 import { and, isNotNull, count, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import {
@@ -110,6 +112,22 @@ export async function taskList(db: Reader, id: number): Promise<InductionTask[]>
 const zero = () => ({ pending: 0, done: 0, notApplicable: 0 });
 async function summaries(db: Reader, op: InductionOperator, where: SQL, q?: InductionListQuery) {
   const rars = alias(s.rars, "induction_source_rar");
+  const ordinary = op.ordinaryScope ?? op.scope;
+  const source = {
+    id: rars.id,
+    orgUnitId: rars.orgUnitId,
+    hiringManagerEmployeeId: rars.hiringManagerEmployeeId,
+  };
+  const mayReadRar = hasAccessPermission(
+    op.role,
+    "manage:applicants",
+    ordinary.specialistAssignments
+  )
+    ? rarScopePredicate(actionScope(ordinary, "manage:applicants"), source)
+    : sql`false`;
+  const mayLinkProfile = hasPermission(op.role, "manage:people")
+    ? rarScopePredicate(ordinary, source, false)
+    : sql`false`;
   const selection = db
     .select({
       run: i,
@@ -123,17 +141,13 @@ async function summaries(db: Reader, op: InductionOperator, where: SQL, q?: Indu
       disciplineId: s.competencies.disciplineId,
       sourceProfileId: sql<
         number | null
-      >`case when ${s.applicantProfiles.employeeId} is null then ${s.applicantProfiles.id} end`.mapWith(
+      >`case when ${s.applicantProfiles.employeeId} is null and ${mayReadRar} and ${mayLinkProfile} then ${s.applicantProfiles.id} end`.mapWith(
         s.applicantProfiles.id
       ),
-      sourceRarLink: rars.link,
-      sourceRar: hasPermission(op.role, "manage:applicants")
-        ? sql<
-            number | null
-          >`case when ${rarScopePredicate(op.scope, { id: rars.id, orgUnitId: rars.orgUnitId, hiringManagerEmployeeId: rars.hiringManagerEmployeeId })} then ${rars.id} else null end`.mapWith(
-            (value: unknown) => (value == null ? null : Number(value))
-          )
-        : sql<null>`null`,
+      sourceRarLink: sql<string | null>`case when ${mayReadRar} then ${rars.link} end`,
+      sourceRar: sql<number | null>`case when ${mayReadRar} then ${rars.id} end`.mapWith(
+        (value: unknown) => (value == null ? null : Number(value))
+      ),
     })
     .from(i)
     .innerJoin(s.orgUnits, eq(i.orgUnitId, s.orgUnits.id))

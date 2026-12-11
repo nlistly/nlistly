@@ -2,7 +2,7 @@
   <section class="capability-workspace" aria-label="Capability settings">
     <page-header
       title="Capability settings"
-      subtitle="Organisation scales, appointments, role benchmarks and skills catalogue" />
+      subtitle="Organisation scales, appointments and skills catalogue" />
     <notice-message v-if="!allowed" type="info">
       Settings administration authority is required.
     </notice-message>
@@ -18,7 +18,6 @@
           class="mb-6"
           aria-label="Capability settings sections">
           <v-tab value="appointments" to="/admin/capability" exact>Scales and appointments</v-tab>
-          <v-tab value="benchmarks" to="/admin/capability/benchmarks" exact>Role benchmarks</v-tab>
           <v-tab value="skills" to="/admin/capability/skills" exact>Skills catalogue</v-tab>
         </v-tabs>
         <router-view />
@@ -41,13 +40,7 @@ const route = useRoute();
 const { user, can } = useCurrentUser();
 const allowed = computed(() => can("manage:settings"));
 const { context, loading, error, refreshContext } = provideCapability();
-const section = computed(() =>
-  route.path.endsWith("/skills")
-    ? "skills"
-    : route.path.endsWith("/benchmarks")
-      ? "benchmarks"
-      : "appointments"
-);
+const section = computed(() => (route.path.endsWith("/skills") ? "skills" : "appointments"));
 watch(
   [
     () => route.path,

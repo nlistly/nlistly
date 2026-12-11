@@ -6,7 +6,6 @@ import ReviewDetail from "@/pages/capability/ReviewDetail.vue";
 import ReportChart from "@/components/recruitment/ReportChart.vue";
 import { clearSession } from "@/composables/platform/useCurrentUser";
 import { context, copy, detail, mountPage, press, response, writes } from "./helpers";
-import { qualityStageLabels } from "@/lib/capability/capabilityReport";
 
 vi.mock("@/components/recruitment/ReportChart.vue", async () => ({
   default: (await import("./helpers")).assessmentChartStub,
@@ -119,10 +118,6 @@ describe("discipline lead final assessment", () => {
       wrapper.unmount();
     }
   );
-
-  it("describes validated reporting evidence without attributing final lead ratings to the manager", () => {
-    expect(qualityStageLabels.validated).toBe("Validated comparable assessment evidence");
-  });
 
   it.each(["save", "decision", "readback"] as const)(
     "does not navigate or replay submission after a %s failure",

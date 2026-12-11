@@ -822,7 +822,10 @@ describe.skipIf(!url)("capability development on real PostgreSQL and authenticat
     );
     await f.pool.query("INSERT INTO teams (id,name) VALUES (51,'Scoped fixture team')");
     await f.pool.query('UPDATE employees SET "teamId"=51,"lineManagerId"=6 WHERE id=8');
-    await f.appointments.replaceMobilityCoordinators([5], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 5, departmentIds: [1] }],
+      "admin"
+    );
     for (const username of ["manager", "admin", "replacement"])
       await (await f.agent(username)).get(`${path}?employeeId=1`).expect(404);
     const other = await f.selfSubmitted();

@@ -1,11 +1,7 @@
 <template>
-  <section ref="root" class="capability-report-summary">
-    <CapabilityDataQuality
-      :team="team"
-      :cohort="cohort"
-      :criteria="criteria"
-      :filter-label="filterLabel" />
-    <h3>Whole current active team · Public qualification coverage</h3>
+  <section ref="root" class="capability-report-summary mb-6">
+    <h3>Public qualification coverage</h3>
+    <p class="my-2">{{ team.team.name }} · Team {{ team.team.id }} · As at {{ team.asAt }}</p>
     <v-row :gap="16" class="mb-4">
       <v-col v-for="tile in coverageTiles" :key="tile.label" cols="1/2" lg="1/5">
         <v-card class="pa-4 h-100">
@@ -16,22 +12,22 @@
         </v-card>
       </v-col>
     </v-row>
-    <CapabilityInsightList :insights="insights" :ordering="team.analytics.context.ordering" />
-    <v-row :gap="16" class="mb-4 d-print-block">
-      <v-col v-for="chart in charts" :key="chart.id" cols="12" lg="6" class="report-chart-column">
-        <ReportChart
-          :ref="(el) => bindChart(chart.id, el)"
-          :id="chart.id"
-          :title="chart.title"
-          :subtitle="chart.subtitle"
-          :option="chart.option"
-          :empty="chart.empty"
-          :background="palette.surface"
-          :height="chartHeight"
-          :show-download="false"
-          empty-text="No disclosed bands to plot - hidden values are not zero; benchmark / selected criteria may be unconfigured." />
-      </v-col>
-    </v-row>
+    <details class="mb-4" data-test="team-activity">
+      <summary class="cursor-pointer">Review and development activity</summary>
+      <p class="my-2">{{ activityScope }}</p>
+      <v-row :gap="16">
+        <v-col v-for="group in activity" :key="group.title" cols="12" md="6">
+          <h4>{{ group.title }}</h4>
+          <dl>
+            <div v-for="row in group.rows" :key="row.label" class="d-flex flex-wrap ga-2 my-1">
+              <dt>{{ row.label }}:</dt>
+              <dd>{{ row.value }}</dd>
+            </div>
+          </dl>
+        </v-col>
+      </v-row>
+      <p class="mt-2">{{ acceptedActions }}</p>
+    </details>
     <div class="d-flex flex-wrap ga-3 mb-4 d-print-none">
       <v-btn data-test="print-summary" :disabled="exporting" @click="printSummary">
         Print scoped summary
@@ -45,40 +41,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, type ComponentPublicInstance } from "vue";
-import type {
-  CapabilityAnalyticsCriterion,
-  CapabilityRoleAnalytics,
-  CapabilityTeam,
-} from "@nlistly/shared";
-import type { ChartPalette } from "@/lib/recruitment/reportCharts";
-import { buildCapabilityInsightCharts } from "@/lib/capability/capabilityInsightCharts";
-import CapabilityDataQuality from "./CapabilityDataQuality.vue";
-import CapabilityInsightList from "./CapabilityInsightList.vue";
-import ReportChart from "@/components/recruitment/ReportChart.vue";
-import {
-  criterionQualityLines,
-  insightLines,
-  reportScopeLines,
-} from "@/lib/capability/capabilityReport";
+import { computed, onBeforeUnmount, ref } from "vue";
+import type { CapabilityTeam } from "@nlistly/shared";
+import { capabilityStateLabel } from "@/lib/capability/capabilityDisplay";
+import { protectedCountText } from "@/lib/capability/capabilityReport";
 import { composeCapabilityPng } from "@/lib/capability/capabilityPng";
-const props = defineProps<{
-  team: CapabilityTeam;
-  cohort: CapabilityRoleAnalytics | null;
-  criteria: CapabilityAnalyticsCriterion[];
-  filterLabel: string;
-  palette: ChartPalette;
-}>();
-const insights = computed(
-  () =>
-    props.cohort?.insights.filter((i) =>
-      props.criteria.some((c) => c.criterionId === i.criterionId)
-    ) ?? []
-);
-const charts = computed(() =>
-  props.cohort ? buildCapabilityInsightCharts(props.cohort, props.palette, props.criteria) : []
-);
-const chartHeight = computed(() => Math.max(280, props.criteria.length * 140));
+import { readChartPalette } from "@/lib/recruitment/reportCharts";
+
+const props = defineProps<{ team: CapabilityTeam }>();
 const coverageTiles = computed(() => [
   { label: "Active employees", value: props.team.coverage.activeEmployees },
   { label: "With a role", value: props.team.coverage.withRole },
@@ -92,41 +62,49 @@ const coverageTiles = computed(() => [
   },
   { label: "No role assigned", value: props.team.coverage.roleless },
 ]);
+const activityScope =
+  "All-time activity for the current active team. Counts are shown in bands. Some counts are hidden to protect individual activity.";
+const acceptedActions = "Accepted actions include planned, in-progress and completed actions.";
+const activity = computed(() =>
+  [
+    { title: "Reviews", counts: props.team.workflow.reviews },
+    { title: "Development actions", counts: props.team.workflow.actions },
+  ].map(({ title, counts }) => ({
+    title,
+    rows: Object.entries(counts).map(([state, count]) => ({
+      label: state === "acceptedTotal" ? "Accepted actions" : capabilityStateLabel(state),
+      value: protectedCountText(count),
+    })),
+  }))
+);
 const root = ref<HTMLElement | null>(null);
 const exporting = ref(false);
 const exportError = ref("");
-type ChartHandle = { exportPng: () => string | null };
-const handles = new Map<string, ChartHandle>();
-function bindChart(id: string, value: Element | ComponentPublicInstance | null) {
-  if (value && "exportPng" in value && typeof value.exportPng === "function")
-    handles.set(id, value as unknown as ChartHandle);
-  else handles.delete(id);
-}
 let active = true;
+
 async function downloadSummary() {
   if (exporting.value) return;
   exporting.value = true;
   exportError.value = "";
-  // Snapshot text and pixels before awaiting decoding; never mix two scopes.
-  const filename = `capability-team-${props.team.team.id}-role-${props.cohort?.role.id ?? "none"}-${props.criteria.map((c) => c.criterionId).join("-") || "none"}-${props.team.asAt.replace(/[:.]/g, "-")}.png`;
   try {
+    const { team, asAt } = props.team;
+    const filename = `capability-team-${team.id}-${asAt.replace(/[:.]/g, "-")}.png`;
     const lines = [
-      ...reportScopeLines(props.team, props.cohort, props.filterLabel),
-      `Priority order: ${props.team.analytics.context.ordering.join(" → ")}`,
-      ...props.criteria.flatMap((criterion) =>
-        criterionQualityLines(
-          criterion,
-          props.cohort?.state === "configured" ? props.cohort.framework.snapshot.levels : []
-        )
-      ),
-      ...insights.value.flatMap(insightLines),
+      `${team.name} · Team ${team.id} · As at ${asAt}`,
+      "Public qualification coverage for the current active team",
+      ...coverageTiles.value.map((row) => `${row.label}: ${row.value}`),
+      activityScope,
+      ...activity.value.flatMap((group) => [
+        group.title,
+        ...group.rows.map((row) => `${row.label}: ${row.value}`),
+      ]),
+      acceptedActions,
     ];
-    const snapshots = charts.value.map((c) => {
-      const url = c.empty ? null : handles.get(c.id)?.exportPng();
-      if (!c.empty && !url) throw new Error("A chart is not ready; retry once drawn");
-      return { title: c.title, subtitle: c.subtitle, url: url ?? null };
-    });
-    const url = await composeCapabilityPng(lines, snapshots, { ...props.palette });
+    const styles = getComputedStyle(root.value ?? document.documentElement);
+    const url = await composeCapabilityPng(
+      lines,
+      readChartPalette((name) => styles.getPropertyValue(name))
+    );
     if (!active) return;
     const link = document.createElement("a");
     link.href = url;
@@ -217,18 +195,9 @@ onBeforeUnmount(() => {
     position: static;
     width: 100%;
   }
-  body.capability-print .report-chart-column {
-    width: 100%;
-    max-width: none;
-    break-inside: avoid;
-    margin-bottom: 16px;
-  }
-  body.capability-print .capability-report-summary [role="img"] > div {
-    max-width: 100% !important;
-  }
-  body.capability-print .capability-report-summary canvas {
-    max-width: 100% !important;
-    height: auto !important;
+  body.capability-print .capability-report-summary .v-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   body.capability-print .capability-report-summary .v-card {
     overflow: visible !important;

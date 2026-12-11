@@ -1,3 +1,4 @@
+import { hasAccessPermission } from "@nlistly/shared";
 import {
   currentOperationalScope,
   operationalApplicationPredicate,
@@ -51,6 +52,7 @@ import {
   offerReads,
   auditEvents,
   capabilityMobilityCoordinators,
+  capabilityMobilityCoordinatorDepartments,
   capabilityScaleVersions,
   capabilityCriteria,
   competencyFrameworkVersions,
@@ -564,6 +566,11 @@ const exportReaders: ExportReader[] = [
     read: (connection) => connection.select().from(capabilityMobilityCoordinators),
   },
   {
+    filename: "capability_mobility_coordinator_departments.csv",
+    columns: Object.keys(getTableColumns(capabilityMobilityCoordinatorDepartments)),
+    read: (connection) => connection.select().from(capabilityMobilityCoordinatorDepartments),
+  },
+  {
     filename: "capability_scale_versions.csv",
     columns: Object.keys(getTableColumns(capabilityScaleVersions)),
     read: (connection) => connection.select().from(capabilityScaleVersions),
@@ -669,14 +676,22 @@ export function createDataTransferStore(database = db): DataTransferStore {
             "Workday import is not ready. Apply the current database migrations."
           );
         const [actor] = await transaction
-          .select({ securityRole: employees.securityRole, disabled: employees.disabled })
+          .select({
+            securityRole: employees.securityRole,
+            disabled: employees.disabled,
+            specialistAssignments: employees.specialistAssignments,
+          })
           .from(employees)
           .where(eq(employees.namecode, username))
           .for("share");
         if (
           !actor ||
           actor.disabled ||
-          !hasPermission(actor.securityRole as SecurityRole | null, "import:workday")
+          !hasAccessPermission(
+            actor.securityRole as SecurityRole | null,
+            "import:workday",
+            actor.specialistAssignments
+          )
         )
           throw new CapabilityError(
             403,

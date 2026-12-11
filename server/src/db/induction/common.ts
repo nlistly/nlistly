@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { hasPermission, type Permission, type SecurityRole } from "@nlistly/shared";
+import { hasAccessPermission, type Permission, type SecurityRole } from "@nlistly/shared";
 import { CapabilityError } from "../../features/capability/capabilityError.js";
 import type { db } from "../index.js";
 import { currentOperationalScope, operationalTransaction } from "../scope/operationalScope.js";
@@ -13,6 +13,7 @@ import {
   roles,
   competencies,
 } from "../schema.js";
+import { actionScope } from "../scope/actionScope.js";
 import type { InductionOperator } from "./scope.js";
 
 export type Database = typeof db;
@@ -47,11 +48,16 @@ export async function actor(
     row.namecode?.toLowerCase() !== username.toLowerCase() ||
     row.disabled ||
     !role ||
-    !hasPermission(role, permission) ||
+    !hasAccessPermission(role, permission, scope.specialistAssignments) ||
     (admin && role !== "admin")
   )
     fail(403, "induction_action_denied");
-  return { employeeId: scope.actorEmployeeId, role, scope };
+  return {
+    employeeId: scope.actorEmployeeId,
+    role,
+    scope: actionScope(scope, permission),
+    ordinaryScope: scope,
+  };
 }
 // The shared organisation-control lock also precedes offer acceptance and profile linking.
 // Every induction writer participates, so empty other-open checks and catalogue/closure

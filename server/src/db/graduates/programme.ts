@@ -4,7 +4,7 @@ import type { Tx } from "../induction/common.js";
 import { lockEmployeeGraph, validateLineManager } from "../people/employeeReportingLines.js";
 import { recordTeamChange } from "../people/employees.js";
 import * as s from "../schema.js";
-import { fail, graduateAudit, requireNoOtherProgramme } from "./common.js";
+import { fail, graduateAudit, graduateDepartment, requireNoOtherProgramme } from "./common.js";
 
 const g = s.graduates;
 const r = s.graduateRotations;
@@ -41,7 +41,7 @@ async function requirePlacement(
     const [team] = await tx
       .select()
       .from(s.teams)
-      .where(eq(s.teams.id, placement.teamId))
+      .where(and(eq(s.teams.id, placement.teamId), graduateDepartment(s.teams.orgUnitId)))
       .for("share");
     if (!team || team.orgUnitId !== placement.orgUnitId)
       fail(409, "graduate_invalid_team", "Choose a team in the selected department.");
@@ -50,7 +50,7 @@ async function requirePlacement(
   const [lead] = await tx
     .select({ teamId: s.employees.teamId, disabled: s.employees.disabled })
     .from(s.employees)
-    .where(eq(s.employees.id, placement.leadId));
+    .where(and(eq(s.employees.id, placement.leadId), graduateDepartment(s.employees.orgUnitId)));
   if (
     !lead ||
     lead.disabled ||
@@ -222,7 +222,11 @@ export async function runProgrammeCommand(
   // graph order. Use the same reporting validator as ordinary directory edits.
   const graph =
     command.kind === "start" || command.kind === "place" ? await lockEmployeeGraph(tx) : null;
-  const [graduate] = await tx.select().from(g).where(eq(g.id, command.id)).for("update");
+  const [graduate] = await tx
+    .select()
+    .from(g)
+    .where(and(eq(g.id, command.id), graduateDepartment()))
+    .for("update");
   if (!graduate) fail(404, "graduate_not_found", "Graduate not found.");
   if (graduate.withdrawnAt) fail(409, "graduate_withdrawn", "This enrolment has been withdrawn.");
   if (graduate.placedAt)

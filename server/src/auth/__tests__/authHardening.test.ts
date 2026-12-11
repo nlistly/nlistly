@@ -42,14 +42,12 @@ it("preserves Capability transport error codes without logging private parser bo
     authenticate,
     employeeStore,
   });
-  for (const path of ["/api/capability/scales", "/api/admin/roles/7/analytics-benchmark"]) {
-    const result = await request(app)
-      .post(path)
-      .type("json")
-      .send('{"private":"SYNTHETIC_PRIVATE_BODY",}');
-    expect(result.status).toBe(400);
-    expect(result.body).toEqual({ error: "Invalid capability input", code: "invalid_input" });
-  }
+  const result = await request(app)
+    .post("/api/capability/scales")
+    .type("json")
+    .send('{"private":"SYNTHETIC_PRIVATE_BODY",}');
+  expect(result.status).toBe(400);
+  expect(result.body).toEqual({ error: "Invalid capability input", code: "invalid_input" });
   expect(inspect(logger.mock.calls)).not.toContain("SYNTHETIC_PRIVATE_BODY");
 });
 it("does not restore user-level home-action access to an account whose role was revoked", async () => {

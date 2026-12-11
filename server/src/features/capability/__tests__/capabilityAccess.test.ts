@@ -149,7 +149,10 @@ describe.skipIf(!fixtureUrl)(
       await f.pool.query(
         'INSERT INTO employees (id,"firstName","lastName","teamId","lineManagerId") VALUES (15,\'Synthetic\',\'Direct report\',10,10)'
       );
-      await f.appointments.replaceMobilityCoordinators([11], "admin");
+      await f.appointments.replaceMobilityCoordinators(
+        [{ employeeId: 11, departmentIds: [1] }],
+        "admin"
+      );
     }, 30000);
     afterAll(async () => f?.cleanup());
 

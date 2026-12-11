@@ -11,6 +11,7 @@ import {
   capabilityCareerTargets,
   capabilityDevelopmentActions,
   capabilityMobilityCoordinators,
+  capabilityMobilityCoordinatorDepartments,
   capabilityMobilityInterests,
   disciplines,
   competencyReviews,
@@ -188,6 +189,9 @@ describe.skipIf(!explicit)("Capability Home counts on owned PostgreSQL", () => {
     await db
       .insert(capabilityMobilityCoordinators)
       .values({ employeeId: 5, createdByEmployeeId: 4 });
+    await db
+      .insert(capabilityMobilityCoordinatorDepartments)
+      .values({ employeeId: 5, orgUnitId: 1 });
     const read = createCapabilityHomeReader(db);
     expect((await read(5, now)).interests).toBe(45);
     await db

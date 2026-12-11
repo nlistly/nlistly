@@ -1,12 +1,27 @@
 import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { CapabilityError } from "../../features/capability/capabilityError.js";
 import type { Tx } from "../induction/common.js";
+import { currentOperationalScope } from "../scope/operationalScopeContext.js";
+import { actionScope } from "../scope/actionScope.js";
+import { orgUnitScopePredicate } from "../organisation/organisation.js";
+import type { SQLWrapper } from "drizzle-orm";
+import type { OrgScopeSnapshot } from "@nlistly/shared";
 import * as s from "../schema.js";
 
 export function fail(status: 400 | 403 | 404 | 409, code: string, message: string): never {
   throw new CapabilityError(status, code, message);
 }
 const g = s.graduates;
+
+export function graduateDepartment(
+  column: SQLWrapper = g.programmeOrgUnitId,
+  scope: OrgScopeSnapshot | undefined = currentOperationalScope()
+) {
+  return scope
+    ? orgUnitScopePredicate(actionScope(scope, "manage:graduates"), sql`${column}`)
+    : sql`false`;
+}
+
 export async function graduateAudit(
   tx: Tx,
   username: string,

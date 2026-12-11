@@ -3,12 +3,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createReviewFixture } from "../../../__tests__/fixtures/capabilityReviewFixture.js";
 import {
   capabilityDevelopmentActions,
-  competencyAssessments,
   competencyReviews,
   employeeCompetencyAwards,
   employees,
 } from "../../../db/schema.js";
-import type { DevelopmentActionState, ReviewState } from "@nlistly/shared";
+import {
+  protectCountPartition,
+  type DevelopmentActionState,
+  type ReviewState,
+} from "@nlistly/shared";
 import { execFileSync } from "node:child_process";
 import { Pool, type QueryResultRow as RowDataPacket } from "pg";
 vi.mock("../../../db/index.js", () => ({ db: undefined }));
@@ -113,6 +116,7 @@ describe.skipIf(!url)("line-managed full-team coverage on real PostgreSQL and HT
     await f.pool.query('UPDATE employees SET "competencyId"=$1 WHERE id=1', [other.competencyId]);
     await f.pool.query('UPDATE employees SET "lineManagerId"=3 WHERE id=8');
     const result = (await (await f.agent("lead")).get("/api/capability/teams/30").expect(200)).body;
+    expect(Object.keys(result).sort()).toEqual(["asAt", "coverage", "matrix", "team", "workflow"]);
     expect(result.coverage).toEqual({
       activeEmployees: 3,
       withRole: 2,
@@ -318,448 +322,6 @@ describe.skipIf(!url)("line-managed full-team coverage on real PostgreSQL and HT
     for (const value of Object.values((await read()).workflow.reviews))
       expect(value).toEqual({ state: "suppressed", reason: "complementary" });
   });
-  it("returns only the line-managed whole-team fixed cohort disclosure payload with unchanged floors and bands", async () => {
-    const scale = await f.frameworks.createScale(
-      { levels: [1, 2, 3].map((rank) => ({ rank, label: `Level ${rank}` })) },
-      "admin"
-    );
-    await f.frameworks.publishScale(scale.id, { version: scale.version }, "admin");
-    const criterion = await f.frameworks.createCriterion(
-      10,
-      {
-        code: "REAL",
-        name: "Real measured criterion",
-        description: "Definition",
-        scaleVersionId: scale.id,
-        anchors: [1, 2, 3].map((rank) => ({ rank, text: `Anchor ${rank}` })),
-      },
-      "lead"
-    );
-    await f.pool.query(
-      "INSERT INTO competencies (id,name,\"disciplineId\") VALUES (900,'Analytics qualification',10)"
-    );
-    const draft = await f.frameworks.createFramework(
-      900,
-      { scaleVersionId: scale.id, criteria: [{ criterionId: criterion.id, targetRank: 2 }] },
-      "lead"
-    );
-    const framework = await f.frameworks.publishFramework(
-      draft.id,
-      { version: draft.version },
-      "lead"
-    );
-    await f.pool.query(
-      "INSERT INTO competencies (id,name,\"disciplineId\") VALUES (901,'Other compatible qualification',10)"
-    );
-    const otherDraft = await f.frameworks.createFramework(
-      901,
-      { scaleVersionId: scale.id, criteria: [{ criterionId: criterion.id, targetRank: 3 }] },
-      "lead"
-    );
-    const other = await f.frameworks.publishFramework(
-      otherDraft.id,
-      { version: otherDraft.version },
-      "lead"
-    );
-    const changed = await f.frameworks.updateCriterion(
-      criterion.id,
-      {
-        code: criterion.code,
-        name: criterion.name,
-        description: "Changed anchors",
-        scaleVersionId: scale.id,
-        anchors: [1, 2, 3].map((rank) => ({ rank, text: `Changed ${rank}` })),
-        version: criterion.version,
-      },
-      "lead"
-    );
-    expect(changed.revision).toBe(2);
-    const newer = await f.frameworks.createFramework(
-      900,
-      { scaleVersionId: scale.id, criteria: [{ criterionId: criterion.id, targetRank: 2 }] },
-      "lead"
-    );
-    const incompatible = await f.frameworks.publishFramework(
-      newer.id,
-      { version: newer.version },
-      "lead"
-    );
-    await f.pool.query("INSERT INTO teams (id,name) VALUES (70,'Criterion analytics')");
-    await f.pool.query("INSERT INTO pay_bands (id,name) VALUES (70,'Analytics band')");
-    await f.pool.query(
-      "INSERT INTO roles (id,name,title,\"payBandId\",\"competencyId\") VALUES (70,'Large role','Large',70,900),(71,'Small role','Small',70,900),(72,'Unset role','Unset',70,900)"
-    );
-    const admin = await f.agent("admin");
-    for (const id of [70, 71])
-      await admin
-        .put(`/api/admin/roles/${id}/analytics-benchmark`)
-        .send({
-          frameworkVersionId: framework.id,
-          settings: [{ criterionId: criterion.id, critical: true, desiredDepth: 15 }],
-          version: 1,
-        })
-        .expect(200);
-    await f.database
-      .insert(employees)
-      .values(
-        Array.from({ length: 47 }, (_, i) => ({
-          id: 700 + i,
-          firstName: "Public",
-          lastName: "Holder",
-          securityRole: i < 39 ? "user" : null,
-          teamId: 70,
-          roleId: i < 40 ? 70 : i < 44 ? 71 : i < 46 ? 72 : null,
-        }))
-      )
-      .returning();
-    const submittedAt = new Date("2024-01-01T00:00:00Z"),
-      approvedAt = new Date("2024-02-01T00:00:00Z");
-    for (let i = 0; i < 35; i++) {
-      const employeeId = 700 + i,
-        source = i >= 25 && i < 30 ? incompatible : framework;
-      const state: ReviewState =
-        i >= 15 && i < 20
-          ? "reviewer_submitted"
-          : i >= 20 && i < 25
-            ? "self_submitted"
-            : "approved";
-      const [{ id: reviewId }] = await f.database
-        .insert(competencyReviews)
-        .values({
-          employeeId,
-          competencyId: 900,
-          frameworkVersionId: source.id,
-          reviewerEmployeeId: 2,
-          approverEmployeeId: 3,
-          state,
-          decidedAt: state === "approved" ? approvedAt : null,
-          reviewerSubmittedAt: state === "self_submitted" ? null : submittedAt,
-          selfSubmittedAt: submittedAt,
-          createdByEmployeeId: 1,
-        })
-        .returning();
-      await f.database
-        .insert(competencyAssessments)
-        .values({
-          reviewId,
-          phase: state === "self_submitted" ? "self" : "reviewer",
-          authorEmployeeId: state === "self_submitted" ? employeeId : 2,
-          submittedAt,
-          answers: [
-            {
-              criterionId: criterion.id,
-              rank: i < 15 ? Math.floor(i / 5) + 1 : 1,
-              narrative: "PRIVATE SENTINEL",
-              links: [],
-            },
-          ],
-          createdByEmployeeId: 1,
-        })
-        .returning();
-      if (state === "approved")
-        await f.database
-          .insert(employeeCompetencyAwards)
-          .values({
-            employeeId,
-            competencyId: 900,
-            reviewId,
-            awardedAt: approvedAt,
-            awardedByEmployeeId: 3,
-            createdByEmployeeId: 1,
-            revokedAt: i >= 30 ? new Date("2025-01-01T00:00:00Z") : null,
-          })
-          .returning();
-    }
-    // Reused criteria in older active qualifications must neither duplicate
-    // employees nor override newer below-target/revoked-source observations.
-    for (const employeeId of [701, 730]) {
-      const date = new Date("2023-01-01T00:00:00Z");
-      const [{ id: reviewId }] = await f.database
-        .insert(competencyReviews)
-        .values({
-          employeeId,
-          competencyId: 901,
-          frameworkVersionId: other.id,
-          state: "approved",
-          reviewerEmployeeId: 2,
-          approverEmployeeId: 3,
-          decidedAt: date,
-          createdByEmployeeId: 1,
-        })
-        .returning();
-      await f.database
-        .insert(competencyAssessments)
-        .values({
-          reviewId,
-          phase: "reviewer",
-          authorEmployeeId: 2,
-          submittedAt: date,
-          answers: [{ criterionId: criterion.id, rank: 3, narrative: "OLDER PRIVATE", links: [] }],
-          createdByEmployeeId: 1,
-        })
-        .returning();
-      await f.database
-        .insert(employeeCompetencyAwards)
-        .values({
-          employeeId,
-          competencyId: 901,
-          reviewId,
-          awardedAt: date,
-          awardedByEmployeeId: 3,
-          createdByEmployeeId: 1,
-        })
-        .returning();
-    }
-    for (const [i, state] of (
-      ["draft", "rejected", "withdrawn", "approved", "draft"] as const
-    ).entries()) {
-      const [{ id: reviewId }] = await f.database
-        .insert(competencyReviews)
-        .values({
-          employeeId: 735 + i,
-          competencyId: 900,
-          frameworkVersionId: framework.id,
-          state,
-          reviewerEmployeeId: 2,
-          approverEmployeeId: 3,
-          decidedAt: approvedAt,
-          createdByEmployeeId: 1,
-        })
-        .returning();
-      await f.database
-        .insert(competencyAssessments)
-        .values({
-          reviewId,
-          phase: "reviewer",
-          authorEmployeeId: 2,
-          submittedAt: i === 4 ? null : submittedAt,
-          supersededAt: i === 3 ? approvedAt : null,
-          answers: [
-            { criterionId: criterion.id, rank: 3, narrative: "EXCLUDED PRIVATE", links: [] },
-          ],
-          createdByEmployeeId: 1,
-        })
-        .returning();
-    }
-    await f.pool.query('UPDATE employees SET "lineManagerId"=3 WHERE id=700');
-    const lead = await f.agent("lead"),
-      read = async () => (await lead.get("/api/capability/teams/70").expect(200)).body;
-    const result = await read();
-    expect(result.analytics).toMatchObject({
-      scope: "fixed_current_role_benchmarks",
-      roleless: { state: "not_configured", headcount: 1 },
-    });
-    expect(result.analytics.asAt).toBe(result.asAt);
-    expect(
-      result.analytics.roleCohorts.map((r: { role: { id: number }; headcount: number }) => [
-        r.role.id,
-        r.headcount,
-      ])
-    ).toEqual([
-      [70, 40],
-      [71, 4],
-      [72, 2],
-    ]);
-    const [large, small, unset] = result.analytics.roleCohorts;
-    const band = (lower: number) => ({ state: "band", lower, upper: lower + 4, unit: "employees" });
-    expect(large).toMatchObject({
-      state: "configured",
-      benchmarkRevision: 2,
-      framework: { id: framework.id, revision: framework.revision },
-      criteria: [
-        {
-          code: "REAL",
-          metrics: {
-            validated: band(15),
-            depth: band(10),
-            observedGap: band(5),
-            aboveBenchmark: band(5),
-            sharedNeeds: band(5),
-          },
-        },
-      ],
-    });
-    expect(large.quality).toMatchObject({
-      denominator: "applicable_person_criterion_pairs",
-      includedCriteria: 1,
-      applicable: { state: "suppressed", reason: "complementary" },
-    });
-    expect(large.insights[0]).toMatchObject({
-      explanation: "guaranteed_recorded_depth_shortfall",
-      scope: { teamId: 70, roleId: 70 },
-      benchmarkRevision: 2,
-    });
-    expect(large.criteria[0].quality.validationYears).toEqual({
-      state: "calendar_years",
-      years: [2024],
-    });
-    expect(small.criteria[0].metrics.depth).toEqual({
-      state: "suppressed",
-      reason: "small_cohort",
-    });
-    expect(small.insights[0].explanation).toBe("disclosure_protected");
-    expect(unset).toMatchObject({
-      state: "not_configured",
-      framework: null,
-      criteria: [],
-      insights: [],
-    });
-    expect(result.coverage).toMatchObject({
-      activeEmployees: 47,
-      withRole: 46,
-      requiredQualificationRecognised: 20,
-      roleless: 1,
-    });
-    expect(JSON.stringify(result.analytics)).not.toMatch(
-      /PRIVATE SENTINEL|OLDER PRIVATE|EXCLUDED PRIVATE|reviewId|assessmentId|awardId|employeeId|approvedAt|submittedAt|sortKey|contributors|ratio|percentage/
-    );
-    let release: () => void = () => {};
-    let reached: () => void = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const ready = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    let gated = false;
-    const queries: string[] = [];
-    const timedPool = new Proxy(f.pool, {
-      get(pool, key) {
-        if (key === "connect")
-          return async () => {
-            const connection = await pool.connect();
-            return new Proxy(connection, {
-              get(target, method) {
-                if (method === "query")
-                  return async (...args: unknown[]) => {
-                    const first = args[0],
-                      query =
-                        typeof first === "string"
-                          ? first
-                          : first && typeof first === "object" && "text" in first
-                            ? String(first.text)
-                            : "";
-                    if (!gated && query.includes('from "competency_assessments"')) {
-                      gated = true;
-                      reached();
-                      await gate;
-                    }
-                    return Reflect.apply(target.query, target, args);
-                  };
-                const value: unknown = Reflect.get(target, method, target);
-                return typeof value === "function" ? value.bind(target) : value;
-              },
-            });
-          };
-        const value: unknown = Reflect.get(pool, key, pool);
-        return typeof value === "function" ? value.bind(pool) : value;
-      },
-    });
-    const timed = request.agent(
-      f.app("lead", undefined, {
-        database: f.snapshotDatabase(timedPool, (query) => queries.push(query)),
-      })
-    );
-    await timed.post("/api/auth/login").send({ username: "lead", password: "fixture" }).expect(200);
-    const pendingRead = timed.get("/api/capability/teams/70").then((r) => r);
-    try {
-      await Promise.race([
-        ready,
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Evidence timing gate not reached")), 5000)
-        ),
-      ]);
-      const { rows: awards } = await f.pool.query<RowDataPacket>(
-        'SELECT id,version FROM employee_competency_awards WHERE "employeeId"=700'
-      );
-      await lead
-        .post(`/api/capability/awards/${awards[0]!.id}/revoke`)
-        .send({
-          reason: "Actual concurrent revocation",
-          replacementAwardId: null,
-          version: awards[0]!.version,
-        })
-        .expect(200);
-      const { rows: reviews } = await f.pool.query<RowDataPacket>(
-        'SELECT id,version FROM competency_reviews WHERE "employeeId"=715'
-      );
-      const finalDraft = (
-        await lead
-          .put(`/api/capability/reviews/${reviews[0]!.id}/approver`)
-          .send({
-            version: reviews[0]!.version,
-            answers: [
-              {
-                criterionId: criterion.id,
-                rank: 1,
-                narrative: "Actual concurrent final lead rating",
-                links: [],
-              },
-            ],
-          })
-          .expect(200)
-      ).body;
-      await lead
-        .post(`/api/capability/reviews/${reviews[0]!.id}/decision`)
-        .send({
-          decision: "approve",
-          reason: "Actual concurrent below-target approval",
-          makePrimary: true,
-          version: finalDraft.version,
-        })
-        .expect(200);
-      await admin
-        .put("/api/admin/roles/70/analytics-benchmark")
-        .send({ frameworkVersionId: incompatible.id, settings: [], version: 2 })
-        .expect(200);
-    } finally {
-      release();
-    }
-    const frozen = await pendingRead;
-    expect(frozen.status).toBe(200);
-    expect({ ...frozen.body.analytics, asAt: result.analytics.asAt }).toEqual(result.analytics);
-    expect(
-      queries.filter((q) => q.startsWith("select ")),
-      queries.join("\n")
-    ).toHaveLength(22);
-    expect(
-      frozen.body.matrix.employees.find((p: { id: number }) => p.id === 700).activeCompetencyIds
-    ).toEqual([900]);
-    expect(
-      frozen.body.matrix.employees.find((p: { id: number }) => p.id === 715).activeCompetencyIds
-    ).toEqual([]);
-    const refreshed = await read();
-    expect(refreshed.analytics.roleCohorts[0]).toMatchObject({
-      benchmarkRevision: 3,
-      framework: { id: incompatible.id },
-    });
-    expect(
-      refreshed.matrix.employees.find((p: { id: number }) => p.id === 700).activeCompetencyIds
-    ).toEqual([]);
-    expect(
-      refreshed.matrix.employees.find((p: { id: number }) => p.id === 715).activeCompetencyIds
-    ).toEqual([900]);
-    await admin
-      .put("/api/admin/roles/70/analytics-benchmark")
-      .send({ frameworkVersionId: framework.id, settings: [], version: 3 })
-      .expect(200);
-    await f.frameworks.retireFramework(framework.id, { version: framework.version }, "lead");
-    expect((await read()).analytics.roleCohorts[0]).toMatchObject({
-      framework: { id: framework.id, state: "retired" },
-      caveats: expect.arrayContaining([
-        "Pinned framework is retired; the frozen benchmark has not been automatically advanced.",
-      ]),
-    });
-    await (await f.agent("admin")).get("/api/capability/teams/70").expect(200);
-    for (const query of [
-      "roleId=70",
-      "criterionId=1",
-      "employees=700,701",
-      "from=2020",
-      "teamIds=70,71",
-    ])
-      await lead.get(`/api/capability/teams/70?${query}`).expect(400);
-  }, 30000);
   it("reads current line-manager scope public coverage and workflow in one bounded repeatable snapshot", async () => {
     await f.pool.query("INSERT INTO teams (id,name) VALUES (60,'Snapshot team')");
     const framework = await f.target();
@@ -815,11 +377,13 @@ describe.skipIf(!url)("line-managed full-team coverage on real PostgreSQL and HT
     expect(
       queries.filter((q) => q.startsWith("select ")),
       queries.join("\n")
-    ).toHaveLength(22);
+    ).toHaveLength(18);
     expect(queries.join(" ")).not.toMatch(
       /for update|for share|decisionReason|belowTargetCriterionIds/
     );
-    expect(queries.filter((q) => q.includes('from "competency_assessments"'))).toHaveLength(1);
+    expect(queries.join(" ")).not.toMatch(
+      /competency_assessments|historical_capability|role_capability_settings|capability_criteria/
+    );
     await client.get("/api/capability/teams/60").expect(404);
     queries.length = 0;
     await client.get("/api/capability/teams/60").expect(404);
@@ -832,5 +396,52 @@ describe.skipIf(!url)("line-managed full-team coverage on real PostgreSQL and HT
     await f.pool.query("UPDATE employees SET disabled=true WHERE id=3");
     await client.get("/api/capability/teams/60").expect(403);
     await f.pool.query("UPDATE employees SET disabled=false WHERE id=3");
+  });
+});
+
+describe("protected workflow counts", () => {
+  it("suppresses private cells and complementary totals after fixed cohort selection", () => {
+    const hidden = (reason: string) => ({ state: "suppressed", reason });
+    for (const cohort of [0, 4])
+      expect(
+        protectCountPartition(cohort, { a: { count: 0, contributors: 0 } }, "reviews")
+      ).toEqual({
+        a: hidden("small_cohort"),
+      });
+    for (const cohort of [5, 9, 10, 15])
+      for (const contributors of [0, 1, 4]) {
+        const result = protectCountPartition(
+          cohort,
+          { a: { count: 50, contributors }, b: { count: 7, contributors: 5 } },
+          "actions"
+        );
+        expect(result).toEqual({ a: hidden("small_cell"), b: hidden("small_cell") });
+        expect(JSON.stringify(result)).not.toMatch(/count|lower|upper|ratio|contributors/);
+      }
+    for (const cohort of [5, 9, 10])
+      expect(
+        protectCountPartition(
+          cohort,
+          { a: { count: 50, contributors: cohort }, b: { count: 5, contributors: 5 } },
+          "reviews"
+        )
+      ).toEqual({ a: hidden("complementary"), b: hidden("complementary") });
+    expect(
+      protectCountPartition(
+        10,
+        { a: { count: 9, contributors: 5 }, b: { count: 10, contributors: 5 } },
+        "actions"
+      )
+    ).toEqual({
+      a: { state: "band", lower: 5, upper: 9, unit: "actions" },
+      b: { state: "band", lower: 10, upper: 14, unit: "actions" },
+    });
+    expect(
+      protectCountPartition(
+        100,
+        { a: { count: 5, contributors: 1 }, b: { count: 30, contributors: 6 } },
+        "actions"
+      )
+    ).toEqual({ a: hidden("small_cell"), b: hidden("small_cell") });
   });
 });

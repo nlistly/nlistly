@@ -41,11 +41,11 @@ import {
   payBands,
   rarStatuses,
   rars,
+  roleCapabilitySettings,
   roles,
   teams,
 } from "../schema.js";
 import { db as productionDb } from "../index.js";
-import { enrichFrameworkSnapshots } from "../capability/capabilitySnapshotCodes.js";
 import { hasPermission } from "@nlistly/shared";
 import {
   assignmentActor,
@@ -57,202 +57,12 @@ import {
   createRoleClassificationStore,
   type RoleClassificationStore,
 } from "./roleClassification.js";
-import type { AnalyticsBenchmarkSetting, CapabilityBenchmarkConfiguration } from "@nlistly/shared";
-import { competencyFrameworkVersions, roleCapabilitySettings } from "../schema.js";
 import {
   ensureRoleCapabilitySettings,
   mergeRoleCapabilitySettings,
   readRoleCapability,
+  roleRequirementColumns,
 } from "../capability/roleCapabilitySettings.js";
-import {
-  inputObject,
-  invalidInput,
-  positiveInteger,
-} from "../../features/capability/capabilityInput.js";
-
-type BenchmarkTransaction = Parameters<Parameters<typeof productionDb.transaction>[0]>[0];
-export type CapabilityBenchmarkStore = ReturnType<typeof createCapabilityBenchmarkStore>;
-/** Separate role configuration command, not another role CRUD authority. */
-export function createCapabilityBenchmarkStore(database: typeof productionDb = productionDb) {
-  async function authorise(tx: BenchmarkTransaction, username: string) {
-    const actor = await assignmentActor(tx, username);
-    if (!hasPermission(actor.securityRole, "manage:settings"))
-      throw new CapabilityError(403, "settings_access_denied", "Settings administration required");
-    return actor;
-  }
-  async function configuration(
-    tx: BenchmarkTransaction,
-    id: number
-  ): Promise<CapabilityBenchmarkConfiguration> {
-    const role = await readRoleCapability(tx, id);
-    if (!role) throw new CapabilityError(404, "not_found", "Record not found");
-    const rows = await tx
-      .select()
-      .from(competencyFrameworkVersions)
-      .where(eq(competencyFrameworkVersions.competencyId, role.competencyId))
-      .orderBy(asc(competencyFrameworkVersions.revision));
-    const visible = rows.filter(
-      (row) =>
-        row.state === "published" ||
-        (row.id === role.analyticsBenchmarkFrameworkVersionId && row.state !== "draft")
-    );
-    const snapshots = await enrichFrameworkSnapshots(
-      tx,
-      visible.map((row) => row.snapshot)
-    );
-    const byFramework = new Map(visible.map((row, index) => [row.id, snapshots[index]!]));
-    const project = (row: typeof competencyFrameworkVersions.$inferSelect) => ({
-      id: row.id,
-      competencyId: row.competencyId,
-      revision: row.revision,
-      state: row.state,
-      snapshot: byFramework.get(row.id)!,
-      version: row.version,
-      publishedAt: row.publishedAt?.toISOString() ?? null,
-    });
-    const framework = rows.find(
-      (r) => r.id === role.analyticsBenchmarkFrameworkVersionId && r.state !== "draft"
-    );
-    const base = {
-      roleId: id,
-      competencyId: role.competencyId,
-      version: role.analyticsBenchmarkRevision,
-      settings: role.analyticsBenchmarkSettings,
-      availablePublished: rows.filter((r) => r.state === "published").map(project),
-    };
-    return framework
-      ? { ...base, state: "configured", framework: project(framework) }
-      : { ...base, state: "not_configured", framework: null };
-  }
-  return {
-    async getBenchmark(id: number, username: string) {
-      return database.transaction(
-        async (tx) => {
-          await authorise(tx, username);
-          return configuration(tx, id);
-        },
-        { isolationLevel: "repeatable read", accessMode: "read only" }
-      );
-    },
-    async updateBenchmark(id: number, value: unknown, username: string) {
-      const body = inputObject(value, ["frameworkVersionId", "settings", "version"]);
-      const frameworkId =
-        body.frameworkVersionId === null ? null : positiveInteger(body.frameworkVersionId);
-      const version = positiveInteger(body.version);
-      if (!Array.isArray(body.settings)) return invalidInput();
-      const settings: AnalyticsBenchmarkSetting[] = body.settings.map((value: unknown) => {
-        const row = inputObject(value, ["criterionId", "critical", "desiredDepth"]);
-        if (row.critical !== null && typeof row.critical !== "boolean") return invalidInput();
-        return {
-          criterionId: positiveInteger(row.criterionId),
-          critical: row.critical,
-          desiredDepth: row.desiredDepth === null ? null : positiveInteger(row.desiredDepth),
-        };
-      });
-      if (
-        new Set(settings.map((s) => s.criterionId)).size !== settings.length ||
-        (frameworkId === null && settings.length)
-      )
-        return invalidInput();
-      return operationalTransaction(
-        database,
-        username,
-        "manage:settings",
-        async (tx) => {
-          const initial = await authorise(tx, username);
-          await tx
-            .select({ id: employees.id })
-            .from(employees)
-            .where(eq(employees.id, initial.employeeId))
-            .for("update");
-          const actor = await authorise(tx, username);
-          if (actor.employeeId !== initial.employeeId)
-            throw assignmentConflict("routing_changed", "Identity changed; refresh and retry");
-          const before = await readRoleCapability(tx, id);
-          if (!before) throw new CapabilityError(404, "not_found", "Record not found");
-          const [scope] = await tx
-            .select()
-            .from(competencies)
-            .where(eq(competencies.id, before.competencyId));
-          if (!scope)
-            throw assignmentConflict("routing_changed", "Requirement changed; refresh and retry");
-          await tx
-            .select({ id: disciplines.id })
-            .from(disciplines)
-            .where(eq(disciplines.id, scope.disciplineId))
-            .for("update");
-          const [competency] = await tx
-            .select()
-            .from(competencies)
-            .where(eq(competencies.id, scope.id))
-            .for("update");
-          const role = await readRoleCapability(tx, id, true);
-          if (
-            !role ||
-            role.competencyId !== before.competencyId ||
-            role.competencyRequirementRevision !== before.competencyRequirementRevision ||
-            competency?.disciplineId !== scope.disciplineId
-          )
-            throw assignmentConflict("routing_changed", "Requirement changed; refresh and retry");
-          if (role.analyticsBenchmarkRevision !== version)
-            throw assignmentConflict("stale_version", "Benchmark changed; refresh and compare");
-          if (frameworkId !== null) {
-            const [framework] = await tx
-              .select()
-              .from(competencyFrameworkVersions)
-              .where(eq(competencyFrameworkVersions.id, frameworkId))
-              .for("update");
-            if (
-              !framework ||
-              framework.competencyId !== role.competencyId ||
-              (framework.state !== "published" &&
-                !(
-                  framework.state === "retired" &&
-                  framework.id === role.analyticsBenchmarkFrameworkVersionId
-                ))
-            )
-              throw assignmentConflict(
-                "benchmark_unavailable",
-                "Select a published framework for the exact role qualification"
-              );
-            if (
-              settings.some(
-                (s) => !framework.snapshot.criteria.some((c) => c.criterionId === s.criterionId)
-              )
-            )
-              return invalidInput();
-          }
-          await ensureRoleCapabilitySettings(tx, id);
-          await tx
-            .update(roleCapabilitySettings)
-            .set({
-              analyticsBenchmarkFrameworkVersionId: frameworkId,
-              analyticsBenchmarkSettings: settings,
-              analyticsBenchmarkRevision: version + 1,
-            })
-            .where(eq(roleCapabilitySettings.roleId, id));
-          await tx.insert(auditEvents).values({
-            entityType: "role",
-            entityId: id,
-            action: "analytics_benchmark_updated",
-            changedBy: username,
-            changedByEmployeeId: currentOperationalScope()!.actorEmployeeId,
-            details: {
-              before: {
-                frameworkVersionId: role.analyticsBenchmarkFrameworkVersionId,
-                settings: role.analyticsBenchmarkSettings,
-                version,
-              },
-              after: { frameworkVersionId: frameworkId, settings, version: version + 1 },
-            },
-          });
-          return configuration(tx, id);
-        },
-        { isolationLevel: "read committed" }
-      );
-    },
-  };
-}
 
 export type RoomResult =
   { status: "ok"; room: unknown } | { status: "not_found" | "no_location" | "duplicate" };
@@ -389,7 +199,7 @@ export function createAdminStore(db: typeof productionDb = productionDb): AdminS
                 existing as typeof roles.$inferSelect,
                 (
                   await tx
-                    .select()
+                    .select(roleRequirementColumns)
                     .from(roleCapabilitySettings)
                     .where(eq(roleCapabilitySettings.roleId, id))
                     .for("update")
@@ -605,7 +415,7 @@ export function createAdminStore(db: typeof productionDb = productionDb): AdminS
         db.select().from(disciplines).orderBy(asc(disciplines.name)),
         db.select().from(competencies).orderBy(asc(competencies.name)),
         db.select().from(payBands).orderBy(asc(payBands.name)),
-        db.select().from(roleCapabilitySettings),
+        db.select(roleRequirementColumns).from(roleCapabilitySettings),
       ]);
       const disciplineById = new Map(disciplineRows.map((d) => [d.id, d]));
       const competencyById = new Map(competencyRows.map((c) => [c.id, c]));
@@ -775,23 +585,18 @@ export function createAdminStore(db: typeof productionDb = productionDb): AdminS
               payBandId: input.payBandId,
             })
             .where(eq(roles.id, id));
-          if (changed)
+          if (changed) {
             await tx
               .update(roleCapabilitySettings)
-              .set({
-                competencyRequirementRevision: existing.competencyRequirementRevision + 1,
-                analyticsBenchmarkFrameworkVersionId: null,
-                analyticsBenchmarkSettings: [],
-                analyticsBenchmarkRevision: existing.analyticsBenchmarkRevision + 1,
-              })
+              .set({ competencyRequirementRevision: existing.competencyRequirementRevision + 1 })
               .where(eq(roleCapabilitySettings.roleId, id));
-          if (changed)
             await invalidateAssignmentExceptions(
               tx,
               eq(capabilityAssignmentExceptions.targetRoleId, id),
               username,
               "requirement_changed"
             );
+          }
           const updated = await readRoleCapability(tx, id);
           await tx.insert(auditEvents).values({
             entityType: "role",

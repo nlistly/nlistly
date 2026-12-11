@@ -1,5 +1,5 @@
 import type { SecurityRole } from "../index.js";
-import type { CapabilityTeamAnalytics, ProtectedCount } from "./capabilityAnalytics.js";
+import type { ProtectedCount } from "./capabilityAnalytics.js";
 
 export type CapabilityActor = { employeeId: number; username: string; securityRole: SecurityRole };
 /** Minimal identity for a command-specific eligibility reader, not a personnel record. */
@@ -44,7 +44,6 @@ export type CapabilityMobilityWithdrawInput = { version: number };
 export type CapabilityTeam = {
   team: CapabilityTeamSummary;
   asAt: string;
-  analytics: CapabilityTeamAnalytics;
   coverage: {
     activeEmployees: number;
     withRole: number;
@@ -81,11 +80,6 @@ export type DevelopmentActionState =
 export type AssignmentExceptionState =
   "pending" | "approved" | "declined" | "withdrawn" | "consumed" | "invalidated";
 export type MobilityInterestState = "submitted" | "acknowledged" | "closed" | "withdrawn";
-export type AnalyticsBenchmarkSetting = {
-  criterionId: number;
-  critical: boolean | null;
-  desiredDepth: number | null;
-};
 export type CriterionSnapshot = {
   /** Display-only immutable catalogue identity; not part of persisted snapshots. */
   code?: string;
@@ -268,6 +262,12 @@ export type CapabilityAppointments = {
   /** Derived, not editable: active direct reports' teams and their app-enabled line managers. */
   teamLeads: ReadonlyArray<{ teamId: number; employeeId: number }>;
   mobilityCoordinatorIds: number[];
+  mobilityCoordinators: Array<{
+    employeeId: number;
+    name: string;
+    appEnabled: boolean;
+    departmentIds: number[];
+  }>;
 };
 export type CapabilityContext = {
   employeeId: number;

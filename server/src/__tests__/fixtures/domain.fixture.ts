@@ -31,6 +31,7 @@ export function notificationFixture() {
       (3,'panel','Panel','Three','panel@example.invalid','user',0,NULL,2),
       (4,'admin','Admin','Four','admin@example.invalid','admin',0,NULL,1),
       (5,'ancestor','Ancestor','Five','ancestor@example.invalid','manager',0,NULL,1);
+    ALTER TABLE employees ADD COLUMN specialistAssignments TEXT NOT NULL DEFAULT '[]';
     UPDATE employees SET lineManagerId = 5 WHERE id = 2;
     INSERT INTO rar_statuses VALUES (1,'in_progress'),(2,'end');
     INSERT INTO workflow_states VALUES (1,'New'),(2,'Final assessment'),(3,'Rejected');
@@ -58,7 +59,22 @@ export function notificationFixture() {
       }
       if (/insert into email_outbox/i.test(text) && failOutbox) throw failOutbox;
       const values: SQLInputValue[] = [];
-      const portable = text.replace(/\$([1-9][0-9]*)/g, (_token, index: string) => {
+      // The recipient query binds one JSON object by role. Translate only that
+      // shape, leaving any other PostgreSQL-specific expression to fail loudly.
+      const translated = text.replace(
+        /"employees"\."specialistAssignments" @> \$([1-9][0-9]*)::jsonb/g,
+        (_match, index: string) => {
+          const value = params[Number(index) - 1];
+          if (
+            typeof value !== "string" ||
+            !/^\[\{"role":"(?:recruiter|induction)"\}\]$/.test(value)
+          )
+            throw new Error("Unsupported specialist recipient filter");
+          return `exists (select 1 from json_each("employees"."specialistAssignments") assignment
+            where json_extract(assignment.value, '$.role') = json_extract($${index}, '$[0].role'))`;
+        }
+      );
+      const portable = translated.replace(/\$([1-9][0-9]*)/g, (_token, index: string) => {
         const value = params[Number(index) - 1];
         values.push(
           value instanceof Date

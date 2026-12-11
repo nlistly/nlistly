@@ -216,31 +216,6 @@ export const teamSnapshot: CapabilityTeam = {
     requiredQualificationNotRecorded: 3,
     roleless: 1,
   },
-  analytics: {
-    scope: "fixed_current_role_benchmarks",
-    asAt: "2026-11-09T00:00:00.000Z",
-    roleless: { state: "not_configured", headcount: 1 },
-    roleCohorts: [
-      {
-        state: "not_configured",
-        role: { id: 1, name: "ENG-1", competencyId: 10 },
-        headcount: 7,
-        benchmarkRevision: 1,
-        framework: null,
-        quality: { state: "not_configured" },
-        criteria: [],
-        insights: [],
-        caveats: [],
-      },
-    ],
-    context: {
-      cohortDefinition: "Current active team and role holders",
-      denominatorDefinition: "Applicable person-criterion pairs",
-      evidenceDefinition: "Compatible approved reviewer observations",
-      ordering: ["Configured criticality"],
-      limitations: ["No individual private drill-down"],
-    },
-  },
   workflow: {
     period: "all_time",
     cohort: "current_active_team",

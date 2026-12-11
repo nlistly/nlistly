@@ -3,12 +3,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { connectPostgres } from "../../../__tests__/fixtures/postgresFixture.js";
 import { eq, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
-import { readTeamAnalytics } from "../../capability/capabilityAnalytics.js";
 import { appendFileSync } from "node:fs";
 import { createRecruitmentPostgresFixture } from "../../../__tests__/fixtures/recruitmentPostgres.js";
 import { createApp } from "../../../http/app.js";
-import { createAdminStore, createCapabilityBenchmarkStore } from "../admin.js";
+import { createAdminStore } from "../admin.js";
 import { createEmployeeStore } from "../../people/employees.js";
 import { createPostgresSnapshotDatabase } from "../../readSnapshot.js";
 import { withOperationalScope } from "../../scope/operationalScope.js";
@@ -204,7 +202,10 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
     };
     const revoke = b
       .patch(`/api/employees/${actor}/security-role`)
-      .send({ securityRole: "user" })
+      .send({
+        securityRole: "user",
+        expected: { securityRole: "admin", specialistAssignments: [] },
+      })
       .then((response) => response);
     let update: Promise<request.Response> | undefined;
     try {
@@ -272,7 +273,10 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
       let revocationFinished = false;
       revoke = b
         .patch(`/api/employees/${actor}/security-role`)
-        .send({ securityRole: "user" })
+        .send({
+          securityRole: "user",
+          expected: { securityRole: "admin", specialistAssignments: [] },
+        })
         .then((response) => response)
         .finally(() => {
           revocationFinished = true;
@@ -307,7 +311,12 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
             entityId: actor,
             action: "security_role_changed",
             changedBy: "settings-race-custodian",
-            details: { before: "admin", after: "user" },
+            details: {
+              before: "admin",
+              after: "user",
+              assignmentsBefore: [],
+              assignmentsAfter: [],
+            },
           }),
         ])
       );
@@ -491,20 +500,6 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
           entity: "rar_status",
         };
       }
-      case "benchmark": {
-        const id = await role();
-        return {
-          run: () =>
-            createCapabilityBenchmarkStore(f.database).updateBenchmark(
-              id,
-              { frameworkVersionId: null, settings: [], version: 1 },
-              user
-            ),
-          table: "role_capability_settings",
-          action: "analytics_benchmark_updated",
-          entity: "role",
-        };
-      }
       case "createPayBand":
         return {
           run: () => classification.createPayBand({ name: freshName }, user),
@@ -617,7 +612,6 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
     "removePanelRequirement",
     "createStatus",
     "updateStatus",
-    "benchmark",
     "createPayBand",
     "updatePayBand",
     "removePayBand",
@@ -661,7 +655,7 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
       expect(after[op.table]).not.toEqual(before[op.table]);
       const expected = structuredClone(before);
       expected[op.table] = after[op.table]!;
-      if (["createRole", "updateRole", "benchmark"].includes(name))
+      if (["createRole", "updateRole"].includes(name))
         expected.role_capability_settings = after.role_capability_settings!;
       expected.audit_events = [...before.audit_events!, ...added].sort((a, b) =>
         JSON.stringify(a).localeCompare(JSON.stringify(b))
@@ -682,7 +676,6 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
     "removeRoom",
     "setInterviewTypeDuration",
     "updateRole",
-    "benchmark",
     "createPayBand",
   ])(
     "%s direct engine consumer rejects invalid current identities/tiers despite old administrator scope",
@@ -876,11 +869,10 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
     }
   });
 
-  it("retains exact benchmark qualification/version guards and requirement-change invalidation atomically", async () => {
+  it("atomically updates a role requirement revision and invalidates the previous exception", async () => {
     await resetActor();
     const user = "settings-race-admin",
-      store = createAdminStore(f.database),
-      benchmarks = createCapabilityBenchmarkStore(f.database);
+      store = createAdminStore(f.database);
     const role = await insert(
       f.database
         .insert(s.roles)
@@ -905,40 +897,6 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
         .values({ name: `Synthetic guarded qualification ${++sequence}`, disciplineId: discipline })
         .returning()
     );
-    const {
-      rows: [made],
-    } = await f.pool.query<import("pg").QueryResultRow>(
-      "INSERT INTO competency_framework_versions (\"competencyId\",revision,state,snapshot,\"createdByEmployeeId\") VALUES ($1,1,'published',jsonb_build_object('criteria',jsonb_build_array()),$2) RETURNING id",
-      [competency, actor]
-    );
-    const {
-      rows: [other],
-    } = await f.pool.query<import("pg").QueryResultRow>(
-      "INSERT INTO competency_framework_versions (\"competencyId\",revision,state,snapshot,\"createdByEmployeeId\") VALUES ($1,1,'published',jsonb_build_object('criteria',jsonb_build_array()),$2) RETURNING id",
-      [nextCompetency, actor]
-    );
-    const before = await snapshot();
-    await expect(
-      benchmarks.updateBenchmark(
-        role,
-        { frameworkVersionId: made.id, settings: [], version: 2 },
-        user
-      )
-    ).rejects.toMatchObject({ status: 409, code: "stale_version" });
-    await expect(
-      benchmarks.updateBenchmark(
-        role,
-        { frameworkVersionId: other.id, settings: [], version: 1 },
-        user
-      )
-    ).rejects.toMatchObject({ status: 409, code: "benchmark_unavailable" });
-    expect(await snapshot()).toEqual(before);
-    const configured = await benchmarks.updateBenchmark(
-      role,
-      { frameworkVersionId: made.id, settings: [], version: 1 },
-      user
-    );
-    expect(configured).toMatchObject({ state: "configured", version: 2 });
     const exception = await insert(
       f.database
         .insert(s.capabilityAssignmentExceptions)
@@ -977,9 +935,6 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
     expect(updated).toMatchObject({
       competencyId: nextCompetency,
       competencyRequirementRevision: 2,
-      analyticsBenchmarkFrameworkVersionId: null,
-      analyticsBenchmarkSettings: [],
-      analyticsBenchmarkRevision: 3,
     });
     expect(
       (
@@ -1021,155 +976,6 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
       expected[table] = after[table]!;
     expect(after).toEqual(expected);
   });
-  it("concurrent HTTP benchmarks retain real employee/control waits, one version winner and one stale loser", async () => {
-    await resetActor();
-    const id = await insert(
-      f.database
-        .insert(s.roles)
-        .values({
-          name: `Synthetic concurrent benchmark ${++sequence}`,
-          title: "Synthetic",
-          competencyId: competency,
-          payBandId: band,
-        })
-        .returning()
-    );
-    const a = await login("settings-race-admin"),
-      path = `/api/admin/roles/${id}/analytics-benchmark`,
-      before = await snapshot();
-    const blocker = await f.pool.connect();
-    await blocker.query("BEGIN");
-    await blocker.query("SELECT id FROM employees WHERE id=$1 FOR UPDATE", [actor]);
-    const pending = [1, 2].map(() =>
-      a
-        .put(path)
-        .send({ frameworkVersionId: null, settings: [], version: 1 })
-        .then((response) => response)
-    );
-    try {
-      await waiter("employees");
-      await waiter("organisation_control");
-      const { rows: edges } = await f.pool.query<import("pg").QueryResultRow>(
-        "SELECT COUNT(DISTINCT waiting.pid) n FROM pg_stat_activity waiting CROSS JOIN LATERAL (SELECT substring(waiting.query from '(?i)(?:from|into|update) \"?([a-z_]+)') AS name) relation WHERE waiting.datname=$1 AND waiting.wait_event_type='Lock' AND cardinality(pg_blocking_pids(waiting.pid))>0 AND relation.name IN ('employees','organisation_control')",
-        [f.schemaName]
-      );
-      expect(Number(edges[0]!.n)).toBe(2);
-      await blocker.query("COMMIT");
-      const responses = await Promise.all(pending);
-      expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
-      expect(responses.find((r) => r.status === 409)!.body.code).toBe("stale_version");
-      const after = await snapshot(),
-        expected = structuredClone(before);
-      expected.role_capability_settings!.push({
-        roleId: id,
-        competencyRequirementRevision: 1,
-        analyticsBenchmarkFrameworkVersionId: null,
-        analyticsBenchmarkRevision: 2,
-        analyticsBenchmarkSettings: [],
-      });
-      expected.role_capability_settings!.sort((a, b) =>
-        JSON.stringify(a).localeCompare(JSON.stringify(b))
-      );
-      const added = after.audit_events!.filter(
-        (row) => !before.audit_events!.some((old) => old.id === row.id)
-      );
-      expect(added).toMatchObject([
-        {
-          entityType: "role",
-          entityId: id,
-          action: "analytics_benchmark_updated",
-          details: {
-            before: { frameworkVersionId: null, settings: [], version: 1 },
-            after: { frameworkVersionId: null, settings: [], version: 2 },
-          },
-        },
-      ]);
-      expected.audit_events = [...before.audit_events!, ...added].sort((a, b) =>
-        JSON.stringify(a).localeCompare(JSON.stringify(b))
-      );
-      expect(after).toEqual(expected);
-    } finally {
-      await blocker.query("ROLLBACK");
-      blocker.release();
-      await Promise.allSettled(pending);
-    }
-  }, 20000);
-
-  it("reads raw-role analytics with a left settings join, scoped privacy and exactly four bounded SQL queries including historical evidence", async () => {
-    await resetActor();
-    const teamId = await insert(
-      f.database
-        .insert(s.teams)
-        .values({ name: `Synthetic analytics team ${++sequence}` })
-        .returning()
-    );
-    const roleId = await insert(
-      f.database
-        .insert(s.roles)
-        .values({
-          name: `Synthetic analytics role ${++sequence}`,
-          title: "Synthetic",
-          competencyId: competency,
-          payBandId: band,
-        })
-        .returning()
-    );
-    const outsideRoleId = await insert(
-      f.database
-        .insert(s.roles)
-        .values({
-          name: `Synthetic outside role ${++sequence}`,
-          title: "Synthetic",
-          competencyId: competency,
-          payBandId: band,
-        })
-        .returning()
-    );
-    await f.database.update(s.employees).set({ roleId, teamId }).where(eq(s.employees.id, actor));
-    await f.database
-      .insert(s.employees)
-      .values({
-        namecode: `settings-analytics-outside-${++sequence}`,
-        firstName: "Outside",
-        lastName: "Private",
-        roleId: outsideRoleId,
-        teamId: null,
-      })
-      .returning();
-    const queries: string[] = [];
-    const database = drizzle(f.pool, {
-      schema: s,
-      logger: {
-        logQuery(query) {
-          if (/^select/i.test(query)) queries.push(query);
-        },
-      },
-    });
-    const result = await database.transaction(
-      (tx) => readTeamAnalytics(tx, teamId, "2026-01-01", [{ id: actor, roleId }]),
-      { isolationLevel: "repeatable read", accessMode: "read only" }
-    );
-    expect(queries).toHaveLength(4);
-    expect(queries[0]).toContain('left join "role_capability_settings"');
-    expect(result.roleCohorts).toMatchObject([
-      { role: { id: roleId }, state: "not_configured", benchmarkRevision: 1, headcount: 1 },
-    ]);
-    expect(result.roleCohorts).toHaveLength(1);
-    expect(JSON.stringify(result)).not.toMatch(
-      /Outside|Private|"(?:employeeId|reviewId|assessmentId|answers|narrative)"\s*:/
-    );
-    expect(
-      await f.database
-        .select()
-        .from(s.roleCapabilitySettings)
-        .where(eq(s.roleCapabilitySettings.roleId, roleId))
-    ).toEqual([]);
-    await f.database
-      .update(s.employees)
-      .set({ roleId: null, teamId: null })
-      .where(eq(s.employees.id, actor));
-  });
-
   it("rechecks a settings-only requirement revision change after waiting on the parent role", async () => {
     await resetActor();
     const id = await insert(
@@ -1186,10 +992,15 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
     const blocker = await f.pool.connect();
     await blocker.query("BEGIN");
     await blocker.query("SELECT id FROM roles WHERE id=$1 FOR UPDATE", [id]);
-    const pending = createCapabilityBenchmarkStore(f.database)
-      .updateBenchmark(
+    const pending = createAdminStore(f.database)
+      .updateRole(
         id,
-        { frameworkVersionId: null, settings: [], version: 1 },
+        {
+          name: "Synthetic edited role",
+          title: "Synthetic",
+          competencyId: competency,
+          payBandId: band,
+        },
         "settings-race-admin"
       )
       .then(
@@ -1199,7 +1010,7 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
     try {
       await waiter("roles");
       await blocker.query(
-        'INSERT INTO role_capability_settings("roleId","competencyRequirementRevision","analyticsBenchmarkRevision") VALUES ($1,4,9)',
+        'INSERT INTO role_capability_settings("roleId","competencyRequirementRevision") VALUES ($1,4)',
         [id]
       );
       await blocker.query("COMMIT");
@@ -1235,8 +1046,6 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
       )[0]
     ).toMatchObject({
       competencyRequirementRevision: 1,
-      analyticsBenchmarkRevision: 1,
-      analyticsBenchmarkSettings: [],
     });
     await f.database
       .update(s.employees)
@@ -1270,7 +1079,7 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
     expect(await f.database.select().from(s.roles).where(eq(s.roles.id, created.id))).toEqual([]);
   });
 
-  it("prefetched benchmark routing drift still rejects after a real discipline wait with no late mutation", async () => {
+  it("prefetched role requirement drift still rejects after a real discipline wait with no late mutation", async () => {
     await resetActor();
     const name = `Synthetic routing guard ${++sequence}`;
     const id = await insert(
@@ -1295,10 +1104,15 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
       current!.disciplineId,
     ]);
     const before = await snapshot();
-    const pending = createCapabilityBenchmarkStore(f.database)
-      .updateBenchmark(
+    const pending = createAdminStore(f.database)
+      .updateRole(
         id,
-        { frameworkVersionId: null, settings: [], version: 1 },
+        {
+          name: "Synthetic edited role",
+          title: "Synthetic",
+          competencyId: competency,
+          payBandId: band,
+        },
         "settings-race-admin"
       )
       .then(
@@ -1309,7 +1123,7 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
       await waiter("disciplines");
       await blocker.query('UPDATE roles SET "competencyId"=$1 WHERE id=$2', [other, id]);
       await blocker.query(
-        'INSERT INTO role_capability_settings("roleId","competencyRequirementRevision","analyticsBenchmarkRevision") VALUES($1,2,2)',
+        'INSERT INTO role_capability_settings("roleId","competencyRequirementRevision") VALUES($1,2)',
         [id]
       );
       await blocker.query("COMMIT");
@@ -1317,13 +1131,12 @@ describe.skipIf(!url)("global settings fresh authority on owned PostgreSQL", () 
       const expected = structuredClone(before),
         row = expected.roles!.find((row) => row.id === id)!;
       Object.assign(row, { competencyId: other });
-      expected.role_capability_settings!.push({
-        roleId: id,
-        competencyRequirementRevision: 2,
-        analyticsBenchmarkFrameworkVersionId: null,
-        analyticsBenchmarkRevision: 2,
-        analyticsBenchmarkSettings: [],
-      });
+      const [changedSettings] = await f.database
+        .select()
+        .from(s.roleCapabilitySettings)
+        .where(eq(s.roleCapabilitySettings.roleId, id));
+      expect(changedSettings).toMatchObject({ roleId: id, competencyRequirementRevision: 2 });
+      expected.role_capability_settings!.push(changedSettings);
       expected.role_capability_settings!.sort((a, b) =>
         JSON.stringify(a).localeCompare(JSON.stringify(b))
       );

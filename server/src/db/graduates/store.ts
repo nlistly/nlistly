@@ -1,5 +1,5 @@
 import {
-  hasPermission,
+  hasAccessPermission,
   type SecurityRole,
   type GraduateCommand,
   type GraduateWorkspace,
@@ -9,7 +9,7 @@ import * as s from "../schema.js";
 import { createManualStarter } from "../induction/intake.js";
 import { currentOperationalScope, operationalTransaction } from "../scope/operationalScope.js";
 import type { Database } from "../induction/common.js";
-import { fail, graduateAudit, requireNoOtherProgramme } from "./common.js";
+import { fail, graduateAudit, graduateDepartment, requireNoOtherProgramme } from "./common.js";
 import { loadOrganisationScope } from "../organisation/organisation.js";
 import { readGraduateWorkspace } from "./read.js";
 import { assignGraduateInductionCohort } from "./inductionCohort.js";
@@ -38,9 +38,15 @@ export function createGraduateStore(database: Database = productionDb): Graduate
             .select({ role: s.employees.securityRole })
             .from(s.employees)
             .where(eq(s.employees.id, scope.actorEmployeeId));
-          if (!hasPermission(actor?.role as SecurityRole | null, "manage:graduates"))
+          if (
+            !hasAccessPermission(
+              actor?.role as SecurityRole | null,
+              "manage:graduates",
+              scope.specialistAssignments
+            )
+          )
             fail(403, "graduate_access_denied", "Graduate management permission is required.");
-          return readGraduateWorkspace(tx, scope.isAdministrator);
+          return readGraduateWorkspace(tx, scope);
         },
         { isolationLevel: "repeatable read", accessMode: "read only" }
       );
@@ -64,7 +70,13 @@ export function createGraduateStore(database: Database = productionDb): Graduate
           const [employee] = await tx
             .select()
             .from(s.employees)
-            .where(and(eq(s.employees.id, command.employeeId), eq(s.employees.disabled, false)));
+            .where(
+              and(
+                eq(s.employees.id, command.employeeId),
+                eq(s.employees.disabled, false),
+                graduateDepartment(s.employees.orgUnitId)
+              )
+            );
           if (!employee)
             fail(404, "graduate_employee_not_found", "Choose an existing active employee.");
           await requireNoOtherProgramme(tx, employee.id);

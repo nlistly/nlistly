@@ -803,7 +803,10 @@ describe.skipIf(!url)("capability reviews on real PostgreSQL and authenticated H
     const path = `/api/capability/reviews/${review.id}`;
     await f.pool.query("INSERT INTO teams (id,name) VALUES (10,'Synthetic team')");
     await f.pool.query('UPDATE employees SET "teamId"=10,"lineManagerId"=6 WHERE id=8');
-    await f.appointments.replaceMobilityCoordinators([5], "admin");
+    await f.appointments.replaceMobilityCoordinators(
+      [{ employeeId: 5, departmentIds: [1] }],
+      "admin"
+    );
     for (const username of ["admin", "manager", "replacement"]) {
       const client = await f.agent(username);
       await client.get(path).expect(404);

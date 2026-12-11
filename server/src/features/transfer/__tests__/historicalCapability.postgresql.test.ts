@@ -7,8 +7,7 @@ import request from "supertest";
 import ExcelJS from "exceljs";
 import { createCapabilityDevelopmentStore } from "../../../db/capability/capabilityDevelopment.js";
 import { readHistoricalObservations } from "../../../db/transfer/historicalObservations.js";
-import { employeeCompetencyAwards, employees } from "../../../db/schema.js";
-import { eq } from "drizzle-orm";
+import { employeeCompetencyAwards } from "../../../db/schema.js";
 import type { QueryResultRow as RowDataPacket } from "pg";
 import type { HistoricalImportRequest, HistoricalPreview } from "@nlistly/shared";
 vi.mock("../../../db/index.js", () => ({ db: undefined, checkDatabase: async () => false }));
@@ -782,13 +781,13 @@ describe.skipIf(!url)("historical imports on real PostgreSQL", () => {
     expect(
       (await f.pool.query<RowDataPacket>('SELECT "competencyId" FROM employees WHERE id=1')).rows
     ).toEqual([{ competencyId: other.competencyId }]);
-    const observations = await f.database.transaction(
-      (tx) => readHistoricalObservations(tx, eq(employees.id, 1)),
-      { isolationLevel: "repeatable read", accessMode: "read only" }
-    );
+    const observations = await f.database.transaction((tx) => readHistoricalObservations(tx, 1), {
+      isolationLevel: "repeatable read",
+      accessMode: "read only",
+    });
     expect(observations).toMatchObject([
-      { source: "historical", phase: "self", assessmentDate: "2024-05-31" },
-      { source: "historical", phase: "reviewer", confirmed: true, assessmentDate: "2024-05-31" },
+      { phase: "self", assessmentDate: "2024-05-31" },
+      { phase: "reviewer", assessmentDate: "2024-05-31" },
     ]);
   });
   it("physically rejects missing, double, mismatched and duplicate historical award sources", async () => {
@@ -1026,7 +1025,7 @@ describe.skipIf(!url)("historical imports on real PostgreSQL", () => {
       await f.pool.query("DROP TRIGGER historical_failure ON audit_events");
     }
   });
-  it("retains unverified assessor text without granting an invented identity and supplies rank-only analytics", async () => {
+  it("retains unverified assessor text and supplies rank-only personal observations", async () => {
     const { store, data } = await batchFor();
     data.files[0]!.assessorEmployeeId = null;
     data.files[0]!.assessorLabel = "Unverified legacy assessor";
@@ -1038,13 +1037,13 @@ describe.skipIf(!url)("historical imports on real PostgreSQL", () => {
       assessorName: "Unverified legacy assessor",
     });
     expect(await store.list("reviewer")).toEqual([]);
-    const observations = await f.database.transaction(
-      (tx) => readHistoricalObservations(tx, eq(employees.id, 1)),
-      { isolationLevel: "repeatable read", accessMode: "read only" }
-    );
+    const observations = await f.database.transaction((tx) => readHistoricalObservations(tx, 1), {
+      isolationLevel: "repeatable read",
+      accessMode: "read only",
+    });
     expect(observations).toMatchObject([
-      { source: "historical", phase: "self", assessmentDate: "2024-05-31", answers: [{ rank: 1 }] },
-      { source: "historical", phase: "reviewer", answers: [{ rank: 2 }] },
+      { phase: "self", assessmentDate: "2024-05-31", answers: [{ rank: 1 }] },
+      { phase: "reviewer", answers: [{ rank: 2 }] },
     ]);
     expect(JSON.stringify(observations)).not.toMatch(/narrative|Original evidence|Historical note/);
   });

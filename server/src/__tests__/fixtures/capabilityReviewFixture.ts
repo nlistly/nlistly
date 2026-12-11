@@ -3,7 +3,7 @@ import request from "supertest";
 import { createApp, type AppOptions } from "../../http/app.js";
 import { createOrganisationStore } from "../../db/organisation/organisation.js";
 import { createEmployeeStore } from "../../db/people/employees.js";
-import { createAdminStore, createCapabilityBenchmarkStore } from "../../db/settings/admin.js";
+import { createAdminStore } from "../../db/settings/admin.js";
 import { createApplicantProfileStore } from "../../db/recruitment/applicantProfiles.js";
 import { createCapabilityAppointmentStore } from "../../db/capability/capabilityAppointments.js";
 import { createCapabilityFrameworkStore } from "../../db/capability/capabilityFrameworks.js";
@@ -146,7 +146,6 @@ export async function createReviewFixture(
         adminStore: createAdminStore(database),
         applicantProfileStore: createApplicantProfileStore(database),
         databaseCheck: async () => true,
-        capabilityBenchmarkStore: createCapabilityBenchmarkStore(database),
         capabilityMobilityStore: createCapabilityMobilityStore(database),
         capabilitySkillsStore: createCapabilitySkillsStore(database),
         capabilityTeamStore: createCapabilityTeamStore(database),

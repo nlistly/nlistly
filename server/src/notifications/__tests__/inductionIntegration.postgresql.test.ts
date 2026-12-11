@@ -142,7 +142,7 @@ describe.skipIf(!url)("actual induction writes and captured pushes", () => {
       await worker.runOnce();
       const message = send.mock.lastCall![0];
       expect(message.to).toBe(`current-${day}@example.invalid`);
-      expect(message.text).toContain(`Outstanding induction work — Induction #${run.id}`);
+      expect(message.text).toContain(`Outstanding induction work - Induction #${run.id}`);
       expect(message.text).toContain(`https://example.invalid/induction/${run.id}`);
       expect(message.text).not.toMatch(/Private fixture task|Fictional Starter|original@example/i);
     }

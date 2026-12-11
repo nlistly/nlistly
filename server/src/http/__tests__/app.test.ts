@@ -26,6 +26,7 @@ import type {
   QuestionAnswerInput,
   RarInput,
   SecurityRole,
+  SecurityAccessUpdate,
   ThemeMode,
   ThemeScheme,
 } from "@nlistly/shared";
@@ -1480,6 +1481,9 @@ function createFakeEmployeeStore(): EmployeeStore & { audit: string[] } {
   const audit: string[] = [];
   return {
     audit,
+    async listDisciplineLeadOptions() {
+      return [];
+    },
     async list() {
       return records;
     },
@@ -1562,10 +1566,18 @@ function createFakeEmployeeStore(): EmployeeStore & { audit: string[] } {
           }
         : undefined;
     },
-    async setSecurityRole(id: number, securityRole: SecurityRole | null, username: string) {
+    async setSecurityRole(
+      id: number,
+      securityRole: SecurityRole | null,
+      username: string,
+      replacement?: SecurityAccessUpdate
+    ) {
       const employee = records.find((record) => record.id === id);
       if (!employee) return undefined;
       employee.securityRole = securityRole;
+      employee.specialistAssignments = securityRole
+        ? (replacement?.specialistAssignments ?? employee.specialistAssignments)
+        : [];
       audit.push(`security_role_changed:${id}:${username}`);
       return employee;
     },
@@ -5737,11 +5749,38 @@ describe("security role authorization", () => {
       })
     );
     await agent.post("/api/auth/login").send({ username: "admin", password: "secret" });
+    const path = `/api/employees/${(created as { id: number }).id}/security-role`;
+    await agent
+      .patch(path)
+      .send({ securityRole: role, expected: { securityRole: null, specialistAssignments: [] } })
+      .expect(400);
+    await agent.patch(path).send({ securityRole: "admin" }).expect(400);
+    const specialistAssignments = [{ role, scope: "departments", departmentIds: [1] }];
+    for (const expected of [
+      undefined,
+      null,
+      { specialistAssignments: [] },
+      { securityRole: "user" },
+      { securityRole: role, specialistAssignments: [] },
+      {
+        securityRole: "user",
+        specialistAssignments: [specialistAssignments[0], specialistAssignments[0]],
+      },
+    ]) {
+      await agent
+        .patch(path)
+        .send({ securityRole: "user", specialistAssignments, expected })
+        .expect(400);
+    }
     const response = await agent
-      .patch(`/api/employees/${(created as { id: number }).id}/security-role`)
-      .send({ securityRole: role });
-    expect(response.status).toBe(200);
-    expect(response.body.securityRole).toBe(role);
+      .patch(path)
+      .send({
+        securityRole: "user",
+        specialistAssignments,
+        expected: { securityRole: null, specialistAssignments: [] },
+      })
+      .expect(200);
+    expect(response.body).toMatchObject({ securityRole: "user", specialistAssignments });
   });
 
   it("blocks a non-admin from assigning a security role", async () => {
@@ -5768,7 +5807,7 @@ describe("security role authorization", () => {
     await agent.post("/api/auth/login").send({ username: "jdoe", password: "secret" });
     const response = await agent
       .patch(`/api/employees/${(created as { id: number }).id}/security-role`)
-      .send({ securityRole: "admin" });
+      .send({ securityRole: "admin", expected: { securityRole: null, specialistAssignments: [] } });
     expect(response.status).toBe(403);
     expect(response.body.error).toMatch(/permission/i);
   });
@@ -5795,9 +5834,13 @@ describe("security role authorization", () => {
       })
     );
     await agent.post("/api/auth/login").send({ username: "admin", password: "secret" });
+    await employeeStore.setSecurityRole((created as { id: number }).id, "manager", "admin");
     const cleared = await agent
       .patch(`/api/employees/${(created as { id: number }).id}/security-role`)
-      .send({ securityRole: null });
+      .send({
+        securityRole: null,
+        expected: { securityRole: "manager", specialistAssignments: [] },
+      });
     expect(cleared.status).toBe(200);
     expect((await agent.get("/api/employees")).body[0].securityRole).toBeNull();
   });
@@ -5860,7 +5903,10 @@ describe("security role authorization", () => {
     await agent.post("/api/auth/login").send({ username: "admin", password: "secret" });
     const response = await agent
       .patch(`/api/employees/${(created as { id: number }).id}/security-role`)
-      .send({ securityRole: "superuser" });
+      .send({
+        securityRole: "superuser",
+        expected: { securityRole: null, specialistAssignments: [] },
+      });
     expect(response.status).toBe(400);
   });
 
@@ -6008,7 +6054,11 @@ describe("security role authorization", () => {
     await agent.post("/api/auth/login").send({ username: "jdoe", password: "secret" });
     const response = await agent
       .patch(`/api/employees/${(created as { id: number }).id}/security-role`)
-      .send({ securityRole: "recruiter" });
+      .send({
+        securityRole: "user",
+        specialistAssignments: [{ role: "recruiter", scope: "departments", departmentIds: [1] }],
+        expected: { securityRole: null, specialistAssignments: [] },
+      });
     expect(response.status).toBe(403);
     expect(response.body.error).toMatch(/permission/i);
   });
@@ -6592,6 +6642,7 @@ describe("home-action routes", () => {
   ): EmployeeStore {
     return {
       list: async () => [],
+      listDisciplineLeadOptions: async () => [],
       options: async () => ({ teams: [], roles: [], locations: [], competencies: [] }),
       create: async () => ({}),
       update: async () => undefined,

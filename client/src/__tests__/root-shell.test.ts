@@ -320,9 +320,9 @@ describe("navigation drawer is role-gated", () => {
     }
   });
 
-  it("keeps Capability Benchmarks behind settings authority rather than general capability access", () => {
+  it("keeps Capability settings behind settings authority", () => {
     const router = createRouter({ history: createMemoryHistory(), routes: appRoutes() });
-    for (const path of ["/admin/capability/benchmarks", "/admin/capability"])
+    for (const path of ["/admin/capability", "/admin/capability/skills"])
       expect(router.resolve(path).meta).toMatchObject({
         requiresAuth: true,
         requiresPermission: "manage:settings",

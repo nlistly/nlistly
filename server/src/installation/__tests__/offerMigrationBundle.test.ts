@@ -16,6 +16,8 @@ describe("native offer and induction migration chain", () => {
       "0003_graduate_management",
       "0004_graduate_rotation_placement",
       "0005_graduate_department_templates",
+      "0006_specialist_access",
+      "0007_mobility_coordinator_departments",
     ]);
     expect(
       readdirSync(directory)
@@ -28,6 +30,8 @@ describe("native offer and induction migration chain", () => {
       "0003_graduate_management.sql",
       "0004_graduate_rotation_placement.sql",
       "0005_graduate_department_templates.sql",
+      "0006_specialist_access.sql",
+      "0007_mobility_coordinator_departments.sql",
     ]);
     expect(
       readdirSync(join(directory, "meta"))
@@ -40,7 +44,16 @@ describe("native offer and induction migration chain", () => {
       "0003_snapshot.json",
       "0004_snapshot.json",
       "0005_snapshot.json",
+      "0006_snapshot.json",
+      "0007_snapshot.json",
     ]);
+    const access = readJson(join(directory, "meta/0006_snapshot.json"));
+    const mobility = readJson(join(directory, "meta/0007_snapshot.json"));
+    expect(mobility.prevId).toBe(access.id);
+    const { "public.capability_mobility_coordinator_departments": departments, ...existing } =
+      mobility.tables;
+    expect(departments).toBeDefined();
+    expect(existing).toEqual(access.tables);
     const baseline = readJson(join(directory, "meta/0000_snapshot.json"));
     const offer = readJson(join(directory, "meta/0001_snapshot.json"));
     const induction = readJson(join(directory, "meta/0002_snapshot.json"));
@@ -101,7 +114,7 @@ describe("native offer and induction migration chain", () => {
   });
   it("binds the approved constraint metadata to the consolidated migration's exact timestamp and checksum", () => {
     const files = readMigrationFiles({ migrationsFolder: directory });
-    expect(files).toHaveLength(6);
+    expect(files).toHaveLength(8);
     const compatibility = readJson(
       fileURLToPath(
         new URL("../../../installation/offer-schema-compatibility.json", import.meta.url)
@@ -121,6 +134,22 @@ describe("native offer and induction migration chain", () => {
     expect(induction.migrations[0]).toMatchObject({
       when: files[2]!.folderMillis,
       hash: files[2]!.hash,
+    });
+    const access = readJson(
+      fileURLToPath(
+        new URL("../../../installation/access-schema-compatibility.json", import.meta.url)
+      )
+    );
+    expect(access.migrations).toHaveLength(1);
+    expect(access.migrations[0]).toMatchObject({
+      when: files[6]!.folderMillis,
+      hash: files[6]!.hash,
+    });
+    const snapshot = readJson(join(directory, "meta/0006_snapshot.json"));
+    expect(snapshot.prevId).toBe(readJson(join(directory, "meta/0005_snapshot.json")).id);
+    expect(snapshot.tables["public.employees"].columns.specialistAssignments).toMatchObject({
+      type: "jsonb",
+      notNull: true,
     });
   });
 });

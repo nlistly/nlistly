@@ -1,4 +1,4 @@
-import type { SecurityRole } from "../index.js";
+import type { SecurityRole, SpecialistAssignment } from "../index.js";
 
 /** A department/unit identity, independent of job classifications and security tiers. */
 export type OrgUnit = { id: number; name: string; parentId: number | null };
@@ -8,6 +8,11 @@ export type OrganisationAdminData = { units: OrgUnit[]; settings: OrganisationSe
 export type OrgScopeGrant = { employeeId: number; orgUnitId: number; includeDescendants: boolean };
 export type OrgScopeGrantInput = { orgUnitId: number; includeDescendants: boolean };
 export type OrgScopeGrantsResponse = { employeeId: number; grants: OrgScopeGrant[] };
+export type DepartmentScopeReview = { revision: number; actorEmployeeId: number; binding: string };
+export type OrgScopeReviewResponse = OrgScopeGrantsResponse & {
+  units: OrgUnit[];
+  review: DepartmentScopeReview;
+};
 
 /** Explicit directory whitelist: never add email, access role or evidence here. */
 export type OrgDirectoryPerson = {
@@ -44,6 +49,8 @@ export type OrgScopeEmployee = {
 export type OrgScopeSnapshot = {
   actorEmployeeId: number;
   isAdministrator: boolean;
+  baseRole?: SecurityRole;
+  specialistAssignments?: SpecialistAssignment[];
   employeeIds: number[];
   orgUnitIds: number[];
 };

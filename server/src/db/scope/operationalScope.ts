@@ -1,32 +1,52 @@
 import { and, eq, inArray, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
-import { hasPermission, type Permission, type SecurityRole } from "@nlistly/shared";
+import {
+  hasAccessPermission,
+  specialistForPermission,
+  type Permission,
+  type SecurityRole,
+} from "@nlistly/shared";
 import {
   loadOrganisationScope,
   orgUnitScopePredicate,
   employeeScopePredicate,
   rarScopePredicate,
 } from "../organisation/organisation.js";
+import { actionScope } from "./actionScope.js";
 import type { db } from "../index.js";
 import { CapabilityError } from "../../features/capability/capabilityError.js";
 import { applicantProfiles, employees, interviews, rarApplicants, rars, teams } from "../schema.js";
 
-import { currentOperationalScope, withOperationalScope } from "./operationalScopeContext.js";
-export { currentOperationalScope, withOperationalScope } from "./operationalScopeContext.js";
+import {
+  currentOperationalAction,
+  currentOperationalScope,
+  withOperationalAction,
+  withOperationalScope,
+} from "./operationalScopeContext.js";
+export {
+  currentOperationalScope,
+  withOperationalAction,
+  withOperationalScope,
+} from "./operationalScopeContext.js";
 const ids = (column: SQLWrapper, values: number[]) =>
   values.length ? inArray(column, values) : sql`false`;
 type Database = typeof db;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
-/** Authority/graph locks precede all resource locks. A request snapshot is not
- * authority for a write, including writes through direct store consumers. */
+/** Authority/graph locks precede domain row locks. When supplied, a shared
+ * cross-store mutex must be taken before the authority graph on this transaction.
+ * A request snapshot is not write authority, including for direct store callers. */
 export function operationalTransaction<T>(
   database: Database,
   username: string,
   permission: Permission,
   mutate: (tx: Transaction) => Promise<T>,
-  options?: Parameters<Database["transaction"]>[1]
+  options?: Parameters<Database["transaction"]>[1],
+  beforeAuthorityLocks?: (tx: Transaction) => Promise<void>
 ): Promise<T> {
   return database.transaction(
     async (tx) => {
+      // Cross-store mutexes, when needed, must precede authority/employee locks
+      // on this same transaction connection.
+      await beforeAuthorityLocks?.(tx);
       const scope = await loadOrganisationScope(tx, username, { lock: true });
       const [actor] = await tx
         .select({ securityRole: employees.securityRole, disabled: employees.disabled })
@@ -35,14 +55,18 @@ export function operationalTransaction<T>(
       if (
         !actor ||
         actor.disabled ||
-        !hasPermission(actor.securityRole as SecurityRole | null, permission)
+        !hasAccessPermission(
+          actor.securityRole as SecurityRole | null,
+          permission,
+          scope.specialistAssignments
+        )
       )
         throw new CapabilityError(
           403,
           "operational_action_denied",
           "Current action authority is required"
         );
-      return withOperationalScope(scope, () => mutate(tx));
+      return withOperationalScope(scope, () => withOperationalAction(permission, () => mutate(tx)));
     },
     options ?? { isolationLevel: "read committed" }
   );
@@ -55,7 +79,12 @@ export function operationalEmployeePredicate(
   id: SQLWrapper = employees.id,
   unit: SQLWrapper = employees.orgUnitId
 ): SQL {
-  const scope = currentOperationalScope();
+  const ordinary = currentOperationalScope();
+  const action = currentOperationalAction();
+  const scope =
+    ordinary && action && specialistForPermission(action) === "recruiter"
+      ? actionScope(ordinary, action)
+      : ordinary;
   return scope ? employeeScopePredicate(scope, sql`${id}`, sql`${unit}`) : sql`false`;
 }
 /** RAR assignment is record-specific; never expands the actor's unit grants. */
@@ -64,11 +93,15 @@ export function operationalRarPredicate(
   unit: SQLWrapper = rars.orgUnitId,
   manager: SQLWrapper = rars.hiringManagerEmployeeId
 ): SQL {
-  const scope = currentOperationalScope();
-  if (!scope) return sql`false`;
+  const ordinary = currentOperationalScope();
+  if (!ordinary) return sql`false`;
+  const action = currentOperationalAction() ?? "manage:rar";
+  const scope = actionScope(ordinary, action);
+  // A direct recruiter appointment is not a hiring-manager decision assignment.
+  const includeRecruiter = action !== "manage:review-decisions" && action !== "manage:people";
   // Legacy unassigned managers are NULL. Authority is a total boolean, also
   // when callers negate it to require scope over EVERY affected application.
-  return sql`coalesce(${rarScopePredicate(scope, { id: sql`${id}`, orgUnitId: sql`${unit}`, hiringManagerEmployeeId: sql`${manager}` })}, false)`;
+  return sql`coalesce(${rarScopePredicate(scope, { id: sql`${id}`, orgUnitId: sql`${unit}`, hiringManagerEmployeeId: sql`${manager}` }, includeRecruiter)}, false)`;
 }
 export function operationalApplicationPredicate(id: SQLWrapper = rarApplicants.id): SQL {
   if (id === rarApplicants.id) return operationalApplicationRarPredicate();

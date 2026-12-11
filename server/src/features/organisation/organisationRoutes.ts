@@ -4,13 +4,17 @@ import type {} from "passport";
 import type { Permission } from "@nlistly/shared";
 import { CapabilityError } from "../capability/capabilityError.js";
 import {
+  departmentScopeReviewInput,
   organisationGrantsInput,
+  organisationPathId,
   organisationId,
   organisationSettingsInput,
   organisationUnitInput,
   type OrganisationOptionsContext,
   type OrganisationStore,
 } from "../../db/organisation/organisation.js";
+
+import type { DepartmentScopeReviewBinding } from "../../http/departmentScopeReview.js";
 
 function pathId(value: unknown): number {
   if (typeof value !== "string" || !/^[1-9]\d*$/.test(value))
@@ -37,7 +41,8 @@ export function organisationRoutes(
   store: OrganisationStore,
   authenticate: RequestHandler,
   authorize: (permission: Permission) => RequestHandler,
-  username: (request: Request) => string
+  username: (request: Request) => string,
+  scopeReviewBinding: DepartmentScopeReviewBinding
 ): Router {
   const router = Router();
   const guards = (permission: Permission) => [authenticate, authorize(permission)];
@@ -113,7 +118,10 @@ export function organisationRoutes(
   });
   router.get("/employees/:id/org-scopes", ...guards("manage:security"), async (req, res, next) => {
     try {
-      res.json(await store.grants(pathId(req.params.id), username(req)));
+      res.set("Cache-Control", "no-store");
+      const id = organisationPathId(req.params.id);
+      const { authority, ...snapshot } = await store.scopeReview(id, username(req));
+      res.json({ ...snapshot, review: scopeReviewBinding.issue(req, id, authority) });
     } catch (error) {
       next(error);
     }
@@ -125,21 +133,21 @@ export function organisationRoutes(
         !body ||
         typeof body !== "object" ||
         Array.isArray(body) ||
-        Object.keys(body).some((key) => key !== "grants")
+        Object.keys(body).some((key) => key !== "grants" && key !== "expected" && key !== "review")
       ) {
         throw new CapabilityError(
           400,
           "invalid_organisation_input",
-          "Provide an explicit grants array"
+          "Provide explicit expected and grants arrays"
         );
       }
-      res.json(
-        await store.replaceGrants(
-          pathId(req.params.id),
-          organisationGrantsInput((body as { grants?: unknown }).grants),
-          username(req)
-        )
-      );
+      const id = organisationPathId(req.params.id);
+      const command = body as Record<string, unknown>;
+      const grants = organisationGrantsInput(command.grants);
+      const expected = organisationGrantsInput(command.expected);
+      const review = departmentScopeReviewInput(command.review);
+      await scopeReviewBinding.verify(req, id, review);
+      res.json(await store.replaceGrants(id, grants, username(req), expected, review));
     } catch (error) {
       next(error);
     }

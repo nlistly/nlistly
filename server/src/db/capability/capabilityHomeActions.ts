@@ -4,7 +4,7 @@ import { db } from "../index.js";
 import {
   capabilityCareerTargets,
   capabilityDevelopmentActions,
-  capabilityMobilityCoordinators,
+  capabilityMobilityCoordinatorDepartments,
   capabilityMobilityInterests,
   competencies,
   competencyReviews,
@@ -56,8 +56,11 @@ export function createCapabilityHomeReader(database: typeof db = db): Capability
       (select count(*) from ${competencyReviews} where ${competencyReviews.reviewerEmployeeId} = ${employeeId} and ${competencyReviews.state} = 'self_submitted' and ${ready}) as "reviews",
       (select count(*) from ${competencyReviews} where ${competencyReviews.approverEmployeeId} = ${employeeId} and ${competencyReviews.state} = 'reviewer_submitted' and ${ready}
         and exists (select 1 from ${competencies} join ${disciplines} on ${disciplines.id} = ${competencies.disciplineId} where ${competencies.id} = ${competencyReviews.competencyId} and ${disciplines.leadEmployeeId} = ${employeeId})) as "decisions",
-      (select count(*) from ${capabilityMobilityInterests} where ${capabilityMobilityInterests.state} = 'submitted'
-        and exists (select 1 from ${capabilityMobilityCoordinators} where ${capabilityMobilityCoordinators.employeeId} = ${employeeId})) as "interests"
+      (select count(*) from ${capabilityMobilityInterests}
+        join ${employees} on ${employees.id} = ${capabilityMobilityInterests.employeeId}
+        join ${capabilityMobilityCoordinatorDepartments} on ${capabilityMobilityCoordinatorDepartments.orgUnitId} = ${employees.orgUnitId}
+        where ${capabilityMobilityInterests.state} = 'submitted'
+          and ${capabilityMobilityCoordinatorDepartments.employeeId} = ${employeeId}) as "interests"
       from ${employees} where ${employees.id} = ${employeeId} and ${employees.disabled} = false and ${employees.securityRole} in ${enabledRoles}
         and ${employees.namecode} is not null and ${employees.namecode} <> ''`);
     const counts = emptyCounts();

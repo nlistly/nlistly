@@ -1086,7 +1086,7 @@ describe.skipIf(!url)("deferred placement on owned PostgreSQL", () => {
       expect(await upcoming(threshold)).toEqual([]);
       await db.transaction(async (tx) => {
         expect(
-          (await readGraduateWorkspace(tx, false, threshold)).graduates[0]!.placementDueRotationId
+          (await readGraduateWorkspace(tx, scope, threshold)).graduates[0]!.placementDueRotationId
         ).toBe(second!.id);
       });
       const overdue = new Date("2028-06-01T00:00:00Z");

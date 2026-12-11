@@ -1,9 +1,11 @@
 import { and, asc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import {
+  hasAccessPermission,
   hasPermission,
   reportingSubtreeIds,
   roleOrder,
+  type DepartmentScopeReview,
   type OrganisationAdminData,
   type OrganisationOptions,
   type OrganisationSettings,
@@ -16,6 +18,7 @@ import {
   type Permission,
   type SecurityRole,
 } from "@nlistly/shared";
+import { actionScope } from "../scope/actionScope.js";
 import type { db } from "../index.js";
 import { CapabilityError } from "../../features/capability/capabilityError.js";
 import { readDatabaseSnapshot, type ReadSnapshotOptions } from "../readSnapshot.js";
@@ -79,6 +82,7 @@ export async function loadOrganisationScope(
       id: employees.id,
       namecode: employees.namecode,
       securityRole: employees.securityRole,
+      specialistAssignments: employees.specialistAssignments,
       disabled: employees.disabled,
       lineManagerId: employees.lineManagerId,
       orgUnitId: employees.orgUnitId,
@@ -121,6 +125,11 @@ export async function loadOrganisationScope(
   return {
     actorEmployeeId: actor.id,
     isAdministrator: actor.securityRole === "admin",
+    baseRole: actor.securityRole as SecurityRole,
+    specialistAssignments: (actor.specialistAssignments ?? []).map((assignment) => ({
+      ...assignment,
+      departmentIds: assignment.departmentIds.filter((id) => units.some((unit) => unit.id === id)),
+    })),
     employeeIds: hierarchySubtree(actor.id, graph),
     orgUnitIds: [...unitIds].sort((a, b) => a - b),
   };
@@ -150,15 +159,25 @@ export function employeeScopePredicate(
 }
 export function rarScopePredicate(
   scope: OrgScopeSnapshot,
-  columns: { id: ScopeColumn; orgUnitId: ScopeColumn; hiringManagerEmployeeId: ScopeColumn } = rars
+  columns: { id: ScopeColumn; orgUnitId: ScopeColumn; hiringManagerEmployeeId: ScopeColumn } = rars,
+  includeRecruiter = true
 ): SQL {
   if (scope.isAdministrator) return sql`true`;
+  // An explicit department assignment supersedes old named recruiter access.
+  // Ordinary department and hiring-manager/reporting authority remain independent.
+  const allowDirectRecruiter =
+    includeRecruiter &&
+    !scope.specialistAssignments?.some(
+      (assignment) => assignment.role === "recruiter" && assignment.scope === "departments"
+    );
   return or(
     orgUnitScopePredicate(scope, columns.orgUnitId),
     scope.employeeIds.length
       ? inArray(sql<number>`${columns.hiringManagerEmployeeId}`, scope.employeeIds)
       : sql`false`,
-    sql`exists (select 1 from ${rarRecruiters} where ${and(eq(rarRecruiters.rarId, columns.id), eq(rarRecruiters.employeeId, scope.actorEmployeeId))})`
+    allowDirectRecruiter
+      ? sql`exists (select 1 from ${rarRecruiters} where ${and(eq(rarRecruiters.rarId, columns.id), eq(rarRecruiters.employeeId, scope.actorEmployeeId))})`
+      : undefined
   )!;
 }
 
@@ -174,7 +193,11 @@ async function requirePermission(
   if (
     !actor ||
     !permissions.some((permission) =>
-      hasPermission(actor.securityRole as SecurityRole | null, permission)
+      hasAccessPermission(
+        actor.securityRole as SecurityRole | null,
+        permission,
+        scope.specialistAssignments
+      )
     )
   ) {
     throw new CapabilityError(
@@ -205,6 +228,10 @@ export function organisationId(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 4294967295)
     return invalidInput();
   return value;
+}
+export function organisationPathId(value: unknown): number {
+  if (typeof value !== "string" || !/^[1-9][0-9]{0,9}$/.test(value)) return invalidInput();
+  return organisationId(Number(value));
 }
 function inputRecord(value: unknown, allowed: string[]): Record<string, unknown> {
   if (
@@ -260,6 +287,25 @@ export function organisationGrantsInput(value: unknown): OrgScopeGrantInput[] {
     })
     .sort((a, b) => a.orgUnitId - b.orgUnitId);
 }
+export function departmentScopeReviewInput(value: unknown): DepartmentScopeReview {
+  const input = inputRecord(value, ["revision", "actorEmployeeId", "binding"]);
+  if (typeof input.binding !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(input.binding))
+    return invalidInput();
+  return {
+    revision: organisationId(input.revision),
+    actorEmployeeId: organisationId(input.actorEmployeeId),
+    binding: input.binding,
+  };
+}
+export function departmentScopesInput(value: unknown) {
+  const input = inputRecord(value, ["expected", "selected", "review"]);
+  return {
+    expected: organisationGrantsInput(input.expected),
+    selected: organisationGrantsInput(input.selected),
+    review: departmentScopeReviewInput(input.review),
+  };
+}
+
 async function readGrants(
   tx: OrganisationConnection,
   employeeId: number
@@ -312,6 +358,85 @@ async function bumpRevision(tx: OrganisationConnection) {
     .set({ revision: control.revision + 1 })
     .where(eq(organisationControl.id, 1));
 }
+export type ScopeReviewAuthority = Pick<DepartmentScopeReview, "actorEmployeeId" | "revision">;
+
+export function scopeReviewConflict() {
+  return new CapabilityError(
+    409,
+    "org_scopes_conflict",
+    "Department scope review is missing or stale. Reopen the editor and review the current grants and hierarchy."
+  );
+}
+
+export async function hasLockedDepartmentGrants(tx: OrganisationConnection, employeeId: number) {
+  const [grant] = await tx
+    .select({ orgUnitId: employeeOrgScopeGrants.orgUnitId })
+    .from(employeeOrgScopeGrants)
+    .where(eq(employeeOrgScopeGrants.employeeId, employeeId))
+    .limit(1);
+  return Boolean(grant);
+}
+
+/** Validate before any access writes, then apply at the caller's existing write position. */
+export async function prepareLockedDepartmentScopes(
+  tx: OrganisationConnection,
+  employeeId: number,
+  selected: OrgScopeGrantInput[],
+  username: string,
+  actorId: number,
+  expected: OrgScopeGrantInput[],
+  review: ScopeReviewAuthority
+): Promise<() => Promise<OrgScopeGrantsResponse>> {
+  if (employeeId === actorId)
+    throw new CapabilityError(
+      403,
+      "self_edit_denied",
+      "You cannot change your own organisation scope grants"
+    );
+  if (review.actorEmployeeId !== actorId)
+    throw new CapabilityError(
+      409,
+      "org_scope_review_identity_conflict",
+      "The signed-in employee identity changed. Reopen the editor and review department scopes again."
+    );
+  if ((await readControl(tx)).revision !== review.revision) throw scopeReviewConflict();
+  const before = await readGrants(tx, organisationId(employeeId));
+  const baseline = before.grants.map(({ orgUnitId, includeDescendants }) => ({
+    orgUnitId,
+    includeDescendants,
+  }));
+  const snapshot = JSON.stringify(baseline);
+  if (JSON.stringify(organisationGrantsInput(expected)) !== snapshot)
+    throw new CapabilityError(
+      409,
+      "org_scopes_conflict",
+      "Department scopes changed since you opened the editor. Reopen it and review the current grants."
+    );
+  const values = organisationGrantsInput(selected);
+  if (JSON.stringify(values) === snapshot) return async () => before;
+  const units = await tx.select({ id: orgUnits.id }).from(orgUnits);
+  const unitIds = new Set(units.map((unit) => unit.id));
+  if (values.some((grant) => !unitIds.has(grant.orgUnitId))) return invalidInput();
+
+  return async () => {
+    const grants = values.map((grant) => ({ employeeId, ...grant }));
+    await tx
+      .delete(employeeOrgScopeGrants)
+      .where(eq(employeeOrgScopeGrants.employeeId, employeeId));
+    if (grants.length) await tx.insert(employeeOrgScopeGrants).values(grants);
+    await bumpRevision(tx);
+    await tx.insert(auditEvents).values({
+      entityType: "employee",
+      entityId: employeeId,
+      action: "org_scopes_replaced",
+      changedBy: username,
+      changedByEmployeeId: actorId,
+      details: { before: before.grants, after: grants },
+    });
+    return { employeeId, grants };
+  };
+}
+
 function hasDatabaseCode(error: unknown, code: string): boolean {
   if (!error || typeof error !== "object") return false;
   const failure = error as { code?: unknown; cause?: unknown };
@@ -425,6 +550,8 @@ export function createOrganisationStore(database: OrganisationDatabase) {
             ? ["employeeId" in input ? "manage:people" : "manage:rar"]
             : ["manage:people", "manage:rar"]
         );
+        const pickerScope =
+          input && "employeeId" in input ? scope : actionScope(scope, "manage:rar");
         let currentOrgUnitId: number | undefined;
         let currentHiringManagerId: number | null = null;
         let currentRarId: number | undefined;
@@ -445,7 +572,7 @@ export function createOrganisationStore(database: OrganisationDatabase) {
               hiringManagerEmployeeId: rars.hiringManagerEmployeeId,
             })
             .from(rars)
-            .where(and(eq(rars.id, currentRarId), rarScopePredicate(scope)));
+            .where(and(eq(rars.id, currentRarId), rarScopePredicate(pickerScope)));
           if (!current)
             throw new CapabilityError(404, "not_found", "Organisation context not found");
           currentOrgUnitId = current.orgUnitId;
@@ -457,13 +584,14 @@ export function createOrganisationStore(database: OrganisationDatabase) {
           .from(orgUnits)
           .where(
             or(
-              orgUnitScopePredicate(scope, orgUnits.id),
+              orgUnitScopePredicate(pickerScope, orgUnits.id),
               currentOrgUnitId === undefined ? sql`false` : eq(orgUnits.id, currentOrgUnitId)
             )
           )
           .orderBy(asc(orgUnits.id));
         const recruiterRoles = roleOrder.filter((role) => hasPermission(role, "manage:rar"));
         const managerRoles = roleOrder.filter((role) => hasPermission(role, "manage:people"));
+        const specialistRecruiter = sql`${employees.specialistAssignments} @> ${JSON.stringify([{ role: "recruiter" }])}::jsonb`;
         const eligibleRoles = roleOrder.filter(
           (role) => recruiterRoles.includes(role) || managerRoles.includes(role)
         );
@@ -478,7 +606,7 @@ export function createOrganisationStore(database: OrganisationDatabase) {
                       inArray(employees.securityRole, managerRoles)
                     ),
                 and(
-                  inArray(employees.securityRole, recruiterRoles),
+                  or(inArray(employees.securityRole, recruiterRoles), specialistRecruiter),
                   sql`exists (select 1 from ${rarRecruiters} where ${and(
                     eq(rarRecruiters.rarId, currentRarId),
                     eq(rarRecruiters.employeeId, employees.id)
@@ -493,13 +621,15 @@ export function createOrganisationStore(database: OrganisationDatabase) {
             lastName: employees.lastName,
             orgUnitId: employees.orgUnitId,
             securityRole: employees.securityRole,
+            specialistAssignments: employees.specialistAssignments,
           })
           .from(employees)
           .where(
             and(
               eq(employees.disabled, false),
-              inArray(employees.securityRole, eligibleRoles),
-              or(employeeScopePredicate(scope), currentOwners)
+              inArray(employees.securityRole, roleOrder),
+              or(inArray(employees.securityRole, eligibleRoles), specialistRecruiter),
+              or(employeeScopePredicate(scope), orgUnitScopePredicate(pickerScope), currentOwners)
             )
           )
           .orderBy(asc(employees.id));
@@ -509,7 +639,11 @@ export function createOrganisationStore(database: OrganisationDatabase) {
           firstName: person.firstName,
           lastName: person.lastName,
           orgUnitId: person.orgUnitId,
-          canRecruit: hasPermission(person.securityRole as SecurityRole | null, "manage:rar"),
+          canRecruit: hasAccessPermission(
+            person.securityRole as SecurityRole | null,
+            "manage:rar",
+            person.specialistAssignments
+          ),
           canReview: hasPermission(person.securityRole as SecurityRole | null, "manage:people"),
         }));
         return { units, employees: owners };
@@ -586,6 +720,19 @@ export function createOrganisationStore(database: OrganisationDatabase) {
               "Move or remove all unit references before deleting this organisation unit"
             );
         }
+        const [specialist] = await tx
+          .select({ id: employees.id })
+          .from(employees)
+          .where(
+            sql`${employees.specialistAssignments} @> ${JSON.stringify([{ departmentIds: [id] }])}::jsonb`
+          )
+          .limit(1);
+        if (specialist)
+          throw new CapabilityError(
+            409,
+            "org_unit_in_use",
+            "Remove specialist assignments for this department first"
+          );
         await tx.delete(orgUnits).where(eq(orgUnits.id, id));
         await bumpRevision(tx);
         await tx.insert(auditEvents).values({
@@ -633,39 +780,38 @@ export function createOrganisationStore(database: OrganisationDatabase) {
         return readGrants(tx, employeeId);
       });
     },
+    async scopeReview(employeeId: number, username: string) {
+      organisationId(employeeId);
+      return read(username, async (tx, scope) => {
+        await requirePermission(tx, scope, ["manage:security"]);
+        return {
+          ...(await readGrants(tx, employeeId)),
+          units: await tx.select().from(orgUnits).orderBy(asc(orgUnits.id)),
+          authority: {
+            revision: (await readControl(tx)).revision,
+            actorEmployeeId: scope.actorEmployeeId,
+          },
+        };
+      });
+    },
     async replaceGrants(
       employeeId: number,
       input: OrgScopeGrantInput[],
-      username: string
+      username: string,
+      expected: OrgScopeGrantInput[],
+      review: ScopeReviewAuthority
     ): Promise<OrgScopeGrantsResponse> {
-      organisationId(employeeId);
-      const values = organisationGrantsInput(input);
       return write(username, "manage:security", async (tx, scope) => {
-        if (employeeId === scope.actorEmployeeId)
-          throw new CapabilityError(
-            403,
-            "self_edit_denied",
-            "You cannot change your own organisation scope grants"
-          );
-        const before = await readGrants(tx, employeeId);
-        const units = await tx.select({ id: orgUnits.id }).from(orgUnits);
-        if (values.some((grant) => !units.some((unit) => unit.id === grant.orgUnitId)))
-          return invalidInput();
-        const grants = values.map((grant) => ({ employeeId, ...grant }));
-        await tx
-          .delete(employeeOrgScopeGrants)
-          .where(eq(employeeOrgScopeGrants.employeeId, employeeId));
-        if (grants.length) await tx.insert(employeeOrgScopeGrants).values(grants);
-        await bumpRevision(tx);
-        await tx.insert(auditEvents).values({
-          entityType: "employee",
-          entityId: employeeId,
-          action: "org_scopes_replaced",
-          changedBy: username,
-          changedByEmployeeId: scope.actorEmployeeId,
-          details: { before: before.grants, after: grants },
-        });
-        return { employeeId, grants };
+        const apply = await prepareLockedDepartmentScopes(
+          tx,
+          employeeId,
+          input,
+          username,
+          scope.actorEmployeeId,
+          expected,
+          review
+        );
+        return apply();
       });
     },
   };

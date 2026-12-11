@@ -85,7 +85,7 @@ test("requires first placement but accepts later unassigned and explicit outside
   ).toBeUndefined();
 });
 
-test("graduate Home queues are inaccessible to ordinary managers and other unrelated roles", async () => {
+test("graduate Home queues admit managers and graduate operators, not unrelated roles", async () => {
   const { canRoleSeeAction } = await import("../../db/recruitment/homeActions.js");
   for (const role of [
     null,
@@ -102,7 +102,7 @@ test("graduate Home queues are inaccessible to ordinary managers and other unrel
       "graduate-upcoming-rotations",
     ])
       expect(canRoleSeeAction(role, id), `${role}: ${id}`).toBe(
-        role === "graduate" || role === "admin"
+        role === "graduate" || role === "admin" || role === "manager"
       );
   }
 });

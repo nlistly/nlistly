@@ -631,7 +631,7 @@ export function createCapabilityDevelopmentStore(database: Database = db) {
             .where(eq(capabilityCareerTargets.employeeId, actor.employeeId))
             .orderBy(asc(capabilityCareerTargets.id));
           // Personal evidence deliberately includes rejected/withdrawn/pending
-          // submissions. Team validated analytics has a different source policy.
+          // submissions.
           const observations = await tx
             .select({
               assessment: competencyAssessments,
@@ -662,10 +662,7 @@ export function createCapabilityDevelopmentStore(database: Database = db) {
               )
               .map(({ review }) => review.id)
           );
-          const historical = await readHistoricalObservations(
-            tx,
-            eq(employees.id, actor.employeeId)
-          );
+          const historical = await readHistoricalObservations(tx, actor.employeeId);
           const targets = await Promise.all(
             rows.map(async (row) => {
               const framework = await currentFramework(tx, row.competencyId);

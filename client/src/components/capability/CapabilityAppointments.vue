@@ -8,44 +8,33 @@
       <template #title>Capability administration · Appointments</template>
       <v-card-text>
         <notice-message v-if="error" type="error">{{ error }}</notice-message>
-        <section
-          v-for="discipline in catalogue?.disciplines ?? []"
-          :key="discipline.id"
-          class="my-4">
-          <v-autocomplete
-            v-model="leadDraft[discipline.id]"
-            :items="peopleChoices"
-            item-title="title"
-            item-value="id"
-            :filter-keys="['title']"
-            clearable
-            no-data-text="No employees match this name."
-            :label="`Lead · ${discipline.name}`"
-            :disabled="!!busy" />
-          <notice-message v-if="errors[`discipline:${discipline.id}`]" type="error">
-            {{ errors[`discipline:${discipline.id}`] }}
-          </notice-message>
-          <v-btn :disabled="!!busy" @click="saveAppointment('discipline', discipline.id)">
-            Save lead · {{ discipline.name }}
-          </v-btn>
+        <section data-test="discipline-lead-summary" class="my-4">
+          <h3>Discipline Leads</h3>
+          <notice-message v-if="leadError" type="error">{{ leadError }}</notice-message>
+          <p v-else-if="leadSummary === null" role="status">Loading discipline leads…</p>
+          <ul v-else-if="leadSummary.length" class="pl-5 mb-2">
+            <li v-for="discipline in leadSummary" :key="discipline.disciplineId">
+              {{ discipline.name }} - {{ discipline.leadName ?? "No current lead" }}
+            </li>
+          </ul>
+          <p v-else>No disciplines configured.</p>
         </section>
-        <h3>Central mobility coordinators</h3>
-        <v-autocomplete
-          v-model="mobilityDraft"
-          :items="peopleChoices.filter((p) => p.id !== null)"
-          item-title="title"
-          item-value="id"
-          :filter-keys="['title']"
-          no-data-text="No employees match this name."
-          label="Central mobility coordinators"
-          multiple
-          chips
-          clearable
-          :disabled="!!busy" />
-        <notice-message v-if="errors.mobility" type="error">{{ errors.mobility }}</notice-message>
-        <v-btn :disabled="!!busy" @click="saveAppointment('mobility')">
-          Save mobility coordinators
-        </v-btn>
+        <section data-test="mobility-coordinator-summary" class="my-4">
+          <h3>Mobility Coordinators</h3>
+          <notice-message v-if="mobilityError" type="error">{{ mobilityError }}</notice-message>
+          <p v-else-if="mobilitySummary === null" role="status">Loading Mobility appointments…</p>
+          <ul v-else-if="mobilitySummary.length" class="pl-5 mb-2">
+            <li v-for="person in mobilitySummary" :key="person.employeeId">
+              {{ person.name }} - {{ person.appEnabled ? "Active" : "App access unavailable" }} ·
+              {{ person.departmentIds.length }}
+              {{ person.departmentIds.length === 1 ? "department" : "departments" }}
+            </li>
+          </ul>
+          <p v-else>No Mobility Coordinators assigned.</p>
+          <router-link to="/admin/roles">
+            Manage appointments in Roles &amp; permissions
+          </router-link>
+        </section>
       </v-card-text>
     </v-card>
     <v-card class="mt-6">
@@ -153,8 +142,7 @@
 import { computed, ref, watch } from "vue";
 import type {
   CapabilityAppointments,
-  CapabilityCatalogue,
-  CapabilityEmployeeChoice,
+  DisciplineLeadOption,
   CapabilityScale,
 } from "@nlistly/shared";
 import {
@@ -170,14 +158,13 @@ const capability = useCapability();
 const allowed = computed(
   () => !!capability?.contextCurrent.value && capability.context.value?.canManageSettings === true
 );
-const catalogue = ref<CapabilityCatalogue | null>(null),
-  people = ref<CapabilityEmployeeChoice[]>([]),
-  scales = ref<CapabilityScale[]>([]);
-const leadDraft = ref<Record<number, number | null>>({}),
-  mobilityDraft = ref<number[]>([]);
+const leadSummary = ref<DisciplineLeadOption[] | null>(null);
+const leadError = ref("");
+const scales = ref<CapabilityScale[]>([]);
+const mobilitySummary = ref<CapabilityAppointments["mobilityCoordinators"] | null>(null);
 const busy = ref(""),
   error = ref(""),
-  errors = ref<Record<string, string>>({});
+  mobilityError = ref("");
 const scaleOpen = ref(false),
   scaleEditing = ref<CapabilityScale | null>(null),
   labels = ref<string[]>(["", ""]),
@@ -200,10 +187,6 @@ async function compareScale() {
     busy.value = "";
   }
 }
-const peopleChoices = computed(() => [
-  { id: null, title: "No appointed lead" },
-  ...people.value.map((p) => ({ id: p.id, title: p.name })),
-]);
 const scaleHeaders = [
   { title: "Revision", key: "revision" },
   { title: "State", key: "state" },
@@ -211,57 +194,39 @@ const scaleHeaders = [
   { title: "Actions", key: "actions", sortable: false },
 ];
 
-function seedAppointments(rows: CapabilityAppointments) {
-  for (const d of catalogue.value?.disciplines ?? [])
-    if (!(d.id in leadDraft.value))
-      leadDraft.value[d.id] =
-        rows.disciplineLeads.find((l) => l.disciplineId === d.id)?.employeeId ?? null;
-}
-let loaded = false;
-async function load() {
-  if (!allowed.value) return;
+async function loadScales(current: () => boolean) {
   error.value = "";
   try {
-    const [catalog, persons, appointments, versions] = await Promise.all([
-      capabilityRequest<CapabilityCatalogue>("/catalogue"),
-      capabilityRequest<CapabilityEmployeeChoice[]>("/appointments/candidates"),
-      capabilityRequest<CapabilityAppointments>("/appointments"),
-      capabilityRequest<CapabilityScale[]>("/scales"),
-    ]);
-    catalogue.value = catalog;
-    people.value = persons;
-    scales.value = versions;
-    seedAppointments(appointments);
-    if (!loaded) mobilityDraft.value = [...appointments.mobilityCoordinatorIds];
-    loaded = true;
+    const versions = await capabilityRequest<CapabilityScale[]>("/scales");
+    if (current()) scales.value = versions;
   } catch (cause) {
-    error.value = capabilityError(cause);
+    if (current()) error.value = capabilityError(cause);
   }
 }
-async function saveAppointment(kind: "discipline" | "mobility", id?: number) {
-  if (busy.value || !allowed.value) return;
-  const key = kind === "mobility" ? "mobility" : `${kind}:${id}`;
-  busy.value = key;
-  errors.value[key] = "";
+async function loadMobilitySummary(current: () => boolean) {
+  mobilitySummary.value = null;
+  mobilityError.value = "";
   try {
-    const path =
-      kind === "discipline" ? `/appointments/disciplines/${id}` : "/appointments/mobility";
-    const body =
-      kind === "discipline"
-        ? { employeeId: leadDraft.value[id!] ?? null }
-        : { employeeIds: mobilityDraft.value };
-    await capabilityRequest<unknown>(path, "PUT", body);
-    const rows = await capabilityRequest<CapabilityAppointments>("/appointments");
-    if (kind === "discipline")
-      leadDraft.value[id!] =
-        rows.disciplineLeads.find((d) => d.disciplineId === id)?.employeeId ?? null;
-    else mobilityDraft.value = [...rows.mobilityCoordinatorIds];
-    await capability?.refreshContext();
-    emit("changed");
+    const data = await capabilityRequest<CapabilityAppointments>("/appointments");
+    if (
+      !Array.isArray(data?.mobilityCoordinators) ||
+      data.mobilityCoordinators.some(
+        (row) =>
+          !row ||
+          !Number.isSafeInteger(row.employeeId) ||
+          row.employeeId <= 0 ||
+          typeof row.name !== "string" ||
+          typeof row.appEnabled !== "boolean" ||
+          !Array.isArray(row.departmentIds) ||
+          !row.departmentIds.length ||
+          row.departmentIds.some((id) => !Number.isSafeInteger(id) || id <= 0) ||
+          new Set(row.departmentIds).size !== row.departmentIds.length
+      )
+    )
+      throw new Error("Unable to load current Mobility appointments.");
+    if (current()) mobilitySummary.value = data.mobilityCoordinators;
   } catch (cause) {
-    errors.value[key] = capabilityError(cause);
-  } finally {
-    busy.value = "";
+    if (current()) mobilityError.value = capabilityError(cause);
   }
 }
 function editScale(row: CapabilityScale | null) {
@@ -333,8 +298,27 @@ async function publishScale() {
 }
 watch(
   allowed,
-  (value) => {
-    if (value) void load();
+  (value, _previous, onCleanup) => {
+    if (!value) return;
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    void loadScales(() => current);
+    void loadMobilitySummary(() => current);
+    leadSummary.value = null;
+    leadError.value = "";
+    void (async () => {
+      try {
+        const response = await fetch("/api/employees/discipline-lead-options");
+        if (!response.ok) throw new Error("Unable to load current discipline leads.");
+        const rows = (await response.json()) as DisciplineLeadOption[];
+        if (!Array.isArray(rows)) throw new Error("Unable to load current discipline leads.");
+        if (current) leadSummary.value = rows;
+      } catch (cause) {
+        if (current) leadError.value = capabilityError(cause);
+      }
+    })();
   },
   { immediate: true }
 );

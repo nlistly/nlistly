@@ -84,11 +84,11 @@ describe("dedicated teams", () => {
       const before = structuredClone(f.rows);
       const { createTeamStore } = await moduleUnderTest();
       const store = createTeamStore(f.database as never);
-      const original = permissions.hasPermission;
+      const original = permissions.hasAccessPermission;
       const permission = vi
-        .spyOn(permissions, "hasPermission")
-        .mockImplementation((role, action) =>
-          action === "manage:teams" ? false : original(role, action)
+        .spyOn(permissions, "hasAccessPermission")
+        .mockImplementation((role, action, assignments) =>
+          action === "manage:teams" ? false : original(role, action, assignments)
         );
       try {
         const action =

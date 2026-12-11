@@ -1,10 +1,11 @@
+import { createDepartmentScopeReviewBinding } from "../../../http/departmentScopeReview.js";
+import { CapabilityError } from "../../capability/capabilityError.js";
 import express, { type ErrorRequestHandler, type RequestHandler } from "express";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   hasPermission,
   type OrganisationSettings,
-  type OrgScopeGrantInput,
   type OrgUnitInput,
   type Permission,
   type SecurityRole,
@@ -48,12 +49,16 @@ function fixture() {
       revision: input.revision + 1,
     })),
     grants: vi.fn(async (employeeId: number, _username: string) => ({ employeeId, grants: [] })),
-    replaceGrants: vi.fn(
-      async (employeeId: number, grants: OrgScopeGrantInput[], _username: string) => ({
-        employeeId,
-        grants: grants.map((grant) => ({ employeeId, ...grant })),
-      })
-    ),
+    scopeReview: vi.fn<OrganisationStore["scopeReview"]>(async (employeeId) => ({
+      employeeId,
+      grants: [],
+      units: [],
+      authority: { revision: 1, actorEmployeeId: 9 },
+    })),
+    replaceGrants: vi.fn<OrganisationStore["replaceGrants"]>(async (employeeId, grants) => ({
+      employeeId,
+      grants: grants.map((grant) => ({ employeeId, ...grant })),
+    })),
   } satisfies OrganisationStore;
 }
 let store: ReturnType<typeof fixture>;
@@ -72,6 +77,7 @@ async function app(role: SecurityRole | null = "admin", signedIn = true) {
       return;
     }
     req.user = { uid: "actor" };
+    req.sessionID = "fixture-session";
     next();
   };
   const authorize =
@@ -86,7 +92,17 @@ async function app(role: SecurityRole | null = "admin", signedIn = true) {
     };
   application.use(
     "/api",
-    organisationRoutes(store, authenticate, authorize, () => "actor")
+    organisationRoutes(
+      store,
+      authenticate,
+      authorize,
+      () => "actor",
+      createDepartmentScopeReviewBinding(
+        "fixture-signing-secret",
+        () => "actor",
+        async () => 9
+      )
+    )
   );
   const errors: ErrorRequestHandler = (error, _req, res, _next) =>
     res.status(error.status ?? 500).json({ error: error.message, code: error.code });
@@ -119,16 +135,47 @@ describe("organisation routes", () => {
       .send({ timeZone: "UTC", revision: 1 })
       .expect(200);
     expect(store.updateSettings).toHaveBeenCalledWith({ timeZone: "UTC", revision: 1 }, "actor");
-    await request(application).get("/api/employees/4/org-scopes").expect(200);
+    const {
+      body: { review },
+    } = await request(application).get("/api/employees/4/org-scopes").expect(200);
     await request(application)
       .put("/api/employees/4/org-scopes")
-      .send({ grants: [{ orgUnitId: 1, includeDescendants: true }] })
+      .send({ review, expected: [], grants: [{ orgUnitId: 1, includeDescendants: true }] })
       .expect(200);
     expect(store.replaceGrants).toHaveBeenCalledWith(
       4,
       [{ orgUnitId: 1, includeDescendants: true }],
-      "actor"
+      "actor",
+      [],
+      review
     );
+  });
+
+  it("requires explicit expected grants and propagates stale and self denials", async () => {
+    const application = await app();
+    const path = "/api/employees/4/org-scopes";
+    await request(application).put(path).send({ grants: [] }).expect(400);
+    expect(store.replaceGrants).not.toHaveBeenCalled();
+    const {
+      body: { review },
+    } = await request(application).get(path).expect(200);
+    store.replaceGrants.mockRejectedValueOnce(
+      new CapabilityError(409, "org_scopes_conflict", "Stale grants")
+    );
+    await request(application)
+      .put(path)
+      .send({ expected: [], grants: [], review })
+      .expect(409, { code: "org_scopes_conflict", error: "Stale grants" });
+    expect(store.replaceGrants).toHaveBeenLastCalledWith(4, [], "actor", [], review);
+    store.replaceGrants.mockRejectedValueOnce(
+      new CapabilityError(403, "self_edit_denied", "Self edit denied")
+    );
+    const selfPath = "/api/employees/9/org-scopes";
+    const self = await request(application).get(selfPath).expect(200);
+    await request(application)
+      .put(selfPath)
+      .send({ expected: [], grants: [], review: self.body.review })
+      .expect(403);
   });
 
   it("accepts one canonical contextual ID, rejects unsupported query shapes and enforces its exact permission", async () => {
@@ -189,7 +236,7 @@ describe("organisation routes", () => {
         .expect(403);
       await request(application)
         .put("/api/employees/4/org-scopes")
-        .send({ grants: [] })
+        .send({ expected: [], grants: [] })
         .expect(403);
     }
     await request(await app(null))
@@ -205,8 +252,14 @@ describe("organisation routes", () => {
 
   it("rejects malformed IDs, fields, grant shapes and unsupported timezone identifiers at the boundary", async () => {
     const application = await app();
-    for (const id of ["01", "1e2", "-1", "4294967296", "1junk"])
+    const review = { actorEmployeeId: 9, revision: 1, binding: "a".repeat(43) };
+    for (const id of ["01", "1e2", "-1", "4294967296", "1junk"]) {
       await request(application).get(`/api/employees/${id}/org-scopes`).expect(400);
+      await request(application)
+        .put(`/api/employees/${id}/org-scopes`)
+        .send({ expected: [], grants: [], review })
+        .expect(400);
+    }
     for (const body of [
       { name: "IT" },
       { name: "IT", parentId: 0 },
@@ -215,9 +268,13 @@ describe("organisation routes", () => {
       await request(application).post("/api/organisation/units").send(body).expect(400);
     for (const body of [
       [],
-      { grants: [{ orgUnitId: 1, includeDescendants: "true" }] },
+      { grants: [] },
+      { expected: [], grants: [] },
+      { expected: [], grants: [], review: { ...review, typo: true } },
+      { expected: [], review, grants: [{ orgUnitId: 1, includeDescendants: "true" }] },
       { grants: [], securityRole: "admin" },
       {
+        expected: [],
         grants: [
           { orgUnitId: 1, includeDescendants: true },
           { orgUnitId: 1, includeDescendants: false },

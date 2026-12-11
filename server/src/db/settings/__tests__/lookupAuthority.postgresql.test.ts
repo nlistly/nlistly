@@ -283,7 +283,10 @@ describe.skipIf(!url)("lookup delete fresh authority on owned PostgreSQL", () =>
     };
     const revoke = b
       .patch(`/api/employees/${actor}/security-role`)
-      .send({ securityRole: "user" })
+      .send({
+        securityRole: "user",
+        expected: { securityRole: "admin", specialistAssignments: [] },
+      })
       .then((response) => response);
     let deletion: Promise<request.Response> | undefined;
     try {
@@ -348,7 +351,10 @@ describe.skipIf(!url)("lookup delete fresh authority on owned PostgreSQL", () =>
       let revocationFinished = false;
       revoke = b
         .patch(`/api/employees/${actor}/security-role`)
-        .send({ securityRole: "user" })
+        .send({
+          securityRole: "user",
+          expected: { securityRole: "admin", specialistAssignments: [] },
+        })
         .then((response) => response)
         .finally(() => {
           revocationFinished = true;
@@ -380,7 +386,12 @@ describe.skipIf(!url)("lookup delete fresh authority on owned PostgreSQL", () =>
             entityId: actor,
             action: "security_role_changed",
             changedBy: "lookup-race-custodian",
-            details: { before: "admin", after: "user" },
+            details: {
+              before: "admin",
+              after: "user",
+              assignmentsBefore: [],
+              assignmentsAfter: [],
+            },
           }),
         ])
       );

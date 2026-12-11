@@ -1,3 +1,4 @@
+import { actionScope } from "../scope/actionScope.js";
 import {
   currentOperationalScope,
   operationalRarPredicate,
@@ -5,6 +6,7 @@ import {
 } from "../scope/operationalScope.js";
 import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import {
+  hasAccessPermission,
   hasPermission,
   type RarInput,
   type RarOptions,
@@ -74,7 +76,8 @@ export async function validateRarOwnership(
       "rar_ownership_required",
       "Select an explicit department, eligible hiring manager and recruiter(s)"
     );
-  const scope = currentOperationalScope();
+  const ordinary = currentOperationalScope();
+  const scope = ordinary && actionScope(ordinary, "manage:rar");
   const ownershipChanged =
     !existing || existing.orgUnitId !== unitId || existing.hiringManagerEmployeeId !== managerId;
   if (
@@ -100,6 +103,7 @@ export async function validateRarOwnership(
           id: employees.id,
           disabled: employees.disabled,
           securityRole: employees.securityRole,
+          specialistAssignments: employees.specialistAssignments,
         })
         .from(employees)
         .where(inArray(employees.id, ownerIds))
@@ -111,7 +115,19 @@ export async function validateRarOwnership(
       (owner) =>
         owner.id === id &&
         !owner.disabled &&
-        hasPermission(owner.securityRole as SecurityRole | null, permission)
+        (hasPermission(owner.securityRole as SecurityRole | null, permission) ||
+          (hasAccessPermission(
+            owner.securityRole as SecurityRole | null,
+            permission,
+            owner.specialistAssignments
+          ) &&
+            owner.specialistAssignments?.some(
+              (assignment) =>
+                assignment.role === "recruiter" &&
+                (assignment.scope === "legacy" ||
+                  assignment.scope === "organisation" ||
+                  assignment.departmentIds.includes(unitId))
+            )))
     );
   if (
     (managerId && !eligible(managerId, "manage:review-decisions")) ||

@@ -17,9 +17,10 @@ async function olderAssets(entries = 1) {
   await cp(migrations, join(directory, "drizzle-postgresql"), { recursive: true });
   const journalPath = join(directory, "drizzle-postgresql/meta/_journal.json");
   const journal = JSON.parse(await readFile(journalPath, "utf8"));
+  const currentMigrationCount = journal.entries.length;
   journal.entries = journal.entries.slice(0, entries);
   await writeFile(journalPath, JSON.stringify(journal));
-  return { directory, assetsDirectory };
+  return { directory, assetsDirectory, currentMigrationCount };
 }
 describe.skipIf(!explicit)("offer upgrades through the classified installation path", () => {
   it.each([1, 2, 3, 4, 5])(
@@ -107,12 +108,12 @@ describe.skipIf(!explicit)("offer upgrades through the classified installation p
           marker
         );
         expect((await fixture.pool.query("SELECT * FROM employees ORDER BY id")).rows).toEqual(
-          employees
+          employees.map((employee) => ({ ...employee, specialistAssignments: [] }))
         );
         const installed = (
           await fixture.pool.query("SELECT * FROM __drizzle_migrations ORDER BY id")
         ).rows;
-        expect(installed).toHaveLength(6);
+        expect(installed).toHaveLength(old.currentMigrationCount);
         expect(installed.slice(0, ledger.length)).toEqual(ledger);
         expect((await fixture.pool.query("SELECT count(*)::int AS n FROM graduates")).rows).toEqual(
           [{ n: entries >= 4 ? 2 : 0 }]
@@ -226,7 +227,7 @@ describe.skipIf(!explicit)("offer upgrades through the classified installation p
       ).toEqual([{ n: 1 }]);
       expect(
         (await fixture.pool.query("SELECT count(*)::integer AS n FROM __drizzle_migrations")).rows
-      ).toEqual([{ n: 6 }]);
+      ).toEqual([{ n: old.currentMigrationCount }]);
     } finally {
       await rm(old.directory, { recursive: true, force: true });
       await fixture.close();

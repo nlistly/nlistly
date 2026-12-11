@@ -1,9 +1,10 @@
 import {
   currentOperationalScope,
+  withOperationalAction,
   operationalApplicationPredicate,
   operationalInterviewPredicate,
 } from "../scope/operationalScope.js";
-import { and, asc, count, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type {
   HomeAction,
   HomeActionContext,
@@ -23,7 +24,7 @@ import {
   roleOrder,
   capabilityHomeActions,
   adminHomeActions,
-  hasPermission,
+  hasAccessPermission,
 } from "@nlistly/shared";
 import {
   listHomeGraduateEnrolments,
@@ -144,10 +145,25 @@ export function canRoleSeeAction(role: SecurityRole | null, id: string): boolean
     id === graduatePlacementAction.id ||
     id === graduateUpcomingRotationsAction.id
   )
-    return hasPermission(role, "manage:graduates");
-  if (id === "induction-work") return hasPermission(role, "manage:induction");
+    return hasAccessPermission(
+      role,
+      "manage:graduates",
+      currentOperationalScope()?.specialistAssignments
+    );
+  if (id === "induction-work")
+    return hasAccessPermission(
+      role,
+      "manage:induction",
+      currentOperationalScope()?.specialistAssignments
+    );
   const minRole = ACTION_MIN_ROLE[id as HomeActionId];
   if (!minRole) return false;
+  if (minRole === "recruiter")
+    return hasAccessPermission(
+      role,
+      "manage:applicants",
+      currentOperationalScope()?.specialistAssignments
+    );
   if (role === "induction") return minRole === "user";
   const roleRank = roleOrder.indexOf(role as SecurityRole);
   const minRank = roleOrder.indexOf(minRole);
@@ -190,7 +206,20 @@ function scheduleInterviewsPredicate(): SQL {
  * The request's scope and these reads must share one operational snapshot. */
 function personalActorPredicate(employeeId: number, minRole: SecurityRole): SQL {
   if (currentOperationalScope()?.actorEmployeeId !== employeeId) return sql`false`;
-  return sql`exists (select 1 from ${employees} where ${and(eq(employees.id, employeeId), eq(employees.disabled, false), inArray(employees.securityRole, roleOrder.slice(roleOrder.indexOf(minRole))), sql`${employees.namecode} is not null and ${employees.namecode} <> ''`)})`;
+  return sql`exists (select 1 from ${employees} where ${and(
+    eq(employees.id, employeeId),
+    eq(employees.disabled, false),
+    minRole === "recruiter"
+      ? or(
+          inArray(employees.securityRole, ["recruiter", "manager", "admin"]),
+          and(
+            inArray(employees.securityRole, roleOrder),
+            sql`${employees.specialistAssignments} @> ${JSON.stringify([{ role: "recruiter" }])}::jsonb`
+          )
+        )
+      : inArray(employees.securityRole, roleOrder.slice(roleOrder.indexOf(minRole))),
+    sql`${employees.namecode} is not null and ${employees.namecode} <> ''`
+  )})`;
 }
 
 // The same explicit RAR recruiter assignment owns screening/scheduling/offers;
@@ -609,6 +638,12 @@ export function createHomeActionStore(
   const readAdmin = adminReader ?? (counters ? undefined : createAdminHomeReader());
   const itemReaders = createSqlItemReaders();
   function canSee(role: SecurityRole | null, minRole: SecurityRole): boolean {
+    if (minRole === "recruiter")
+      return hasAccessPermission(
+        role,
+        "manage:applicants",
+        currentOperationalScope()?.specialistAssignments
+      );
     if (role === "induction") return minRole === "user";
     const roleRank = roleOrder.indexOf(role as SecurityRole);
     const minRank = roleOrder.indexOf(minRole);
@@ -643,8 +678,12 @@ export function createHomeActionStore(
         canSee(role, "user") ? sources.upcoming(employeeId, now) : Promise.resolve(0),
         canSee(role, "user") ? sources.publishNotes(employeeId, now) : Promise.resolve(0),
         canSee(role, "recruiter") ? sources.scheduleInterviews() : Promise.resolve(0),
-        canSee(role, "manager") ? sources.reviewResults() : Promise.resolve(0),
-        canSee(role, "manager") ? sources.finalAssessments() : Promise.resolve(0),
+        canSee(role, "manager")
+          ? withOperationalAction("manage:review-decisions", () => sources.reviewResults())
+          : Promise.resolve(0),
+        canSee(role, "manager")
+          ? withOperationalAction("manage:review-decisions", () => sources.finalAssessments())
+          : Promise.resolve(0),
         canSee(role, "recruiter") ? sources.offerApplicants() : Promise.resolve(0),
         canSee(role, "recruiter") ? sources.offerUpdates(employeeId) : Promise.resolve(0),
       ]);
@@ -753,7 +792,14 @@ export function createHomeActionStore(
               });
           }
       }
-      if (!counters && hasPermission(role, "manage:graduates")) {
+      if (
+        !counters &&
+        hasAccessPermission(
+          role,
+          "manage:graduates",
+          currentOperationalScope()?.specialistAssignments
+        )
+      ) {
         for (const [action, kind] of [
           [graduatePlacementAction, "unassigned"],
           [graduateUpcomingRotationsAction, "upcoming"],
@@ -770,7 +816,14 @@ export function createHomeActionStore(
             minRole: "graduate",
           });
       }
-      if (!counters && hasPermission(role, "manage:induction")) {
+      if (
+        !counters &&
+        hasAccessPermission(
+          role,
+          "manage:induction",
+          currentOperationalScope()?.specialistAssignments
+        )
+      ) {
         const pending = await countInductionWork(db, employeeId);
         if (pending)
           actions.push({
@@ -811,7 +864,9 @@ export function createHomeActionStore(
       if (!reader) {
         throw new Error(`Unknown action id: ${id}`);
       }
-      return reader(employeeId, now, context);
+      return id === ACTION_IDS.REVIEW_RESULTS || id === ACTION_IDS.FINAL_ASSESSMENTS
+        ? withOperationalAction("manage:review-decisions", () => reader(employeeId, now, context))
+        : reader(employeeId, now, context);
     },
   };
 }

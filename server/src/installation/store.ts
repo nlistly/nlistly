@@ -437,6 +437,11 @@ export function createInstallationStore(pool: Pool, options?: { assetsDirectory?
             filename: "induction-schema-compatibility.json",
             hash: INDUCTION_COMPATIBILITY_HASH,
           },
+          {
+            when: 1796707766360,
+            filename: "access-schema-compatibility.json",
+            hash: "c5aacefa2bc7ab69e644d7cd554d2fb265622b85a7187b90bf50675fd6dfc255",
+          },
         ]) {
           if (files.at(-1)!.folderMillis < required.when) continue;
           const asset = JSON.parse(
