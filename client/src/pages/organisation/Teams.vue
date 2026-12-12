@@ -1,5 +1,5 @@
 <template>
-  <page-header title="Teams" subtitle="View teams and their departments." />
+  <page-header title="Teams" subtitle="View teams, their departments and current members." />
   <notice-message type="error" v-if="pageError">{{ pageError }}</notice-message>
   <loading-indicator v-if="loading" />
 
@@ -28,24 +28,39 @@
 
     <v-data-table
       v-model:sort-by="sortBy"
+      v-model:expanded="expanded"
       :headers="headers"
       :items="filteredData"
-      item-value="id"
+      :item-value="teamKey"
+      :row-props="{ class: 'subtable-parent-row' }"
+      :expand-on-click="canViewMembers"
+      expand-strategy="single"
+      mobile-breakpoint="sm"
+      @update:current-items="checkVisibleTeams"
       :items-per-page="10"
       density="comfortable"
       hover>
-      <template #item="{ item }">
-        <tr>
-          <td>{{ item.name }}</td>
-          <td>{{ item.orgUnitName }}</td>
-          <td class="text-right text-no-wrap">
-            <v-btn
-              v-if="canWrite && item.canManage && units.length"
-              size="small"
-              color="primary"
-              @click="edit(item)">
-              Edit
-            </v-btn>
+      <template #[`item.name`]="{ item }">
+        <TableRowExpandButton
+          v-if="canViewMembers"
+          :label="item.name"
+          :expanded="expanded.includes(teamKey(item))"
+          :controls="`team-members-${item.id}`" />
+        <template v-else>{{ item.name }}</template>
+      </template>
+      <template #[`item.actions`]="{ item }">
+        <v-btn
+          v-if="canWrite && item.canManage && units.length"
+          size="small"
+          color="primary"
+          @click.stop="edit(item)">
+          Edit
+        </v-btn>
+      </template>
+      <template #expanded-row="{ item, columns }">
+        <tr v-if="canViewMembers">
+          <td :colspan="columns.length" class="pa-0">
+            <TeamMemberTable :key="item.id" :team="item" />
           </td>
         </tr>
       </template>
@@ -105,8 +120,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import type { TeamManagementData, TeamManagementRow, TeamDepartmentChoice } from "@nlistly/shared";
+import TeamMemberTable from "@/components/organisation/TeamMemberTable.vue";
+import TableRowExpandButton from "@/components/common/TableRowExpandButton.vue";
 import PageHeader from "@/components/common/PageHeader.vue";
 import NoticeMessage from "@/components/common/NoticeMessage.vue";
 import LoadingIndicator from "@/components/common/LoadingIndicator.vue";
@@ -114,8 +131,9 @@ import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { useCurrentUser } from "@/composables/platform/useCurrentUser";
 
 type Team = TeamManagementRow;
-const { can } = useCurrentUser();
+const { can, sessionRevision, employeeId, role } = useCurrentUser();
 const canView = computed(() => can("view:teams"));
+const canViewMembers = computed(() => can("view:org"));
 const canWrite = computed(() => can("manage:teams"));
 const teams = ref<Team[]>([]);
 const units = ref<TeamDepartmentChoice[]>([]);
@@ -129,13 +147,30 @@ const filteredData = computed(() => {
     `${team.name} ${team.orgUnitName ?? ""}`.toLowerCase().includes(term)
   );
 });
-const headers: Array<
-  { title: string; key: string } | { title: string; key: string; sortable: false; fixed: "end" }
-> = [
+const expanded = ref<string[]>([]);
+function teamKey(team: Team) {
+  return String(team.id);
+}
+function checkVisibleTeams(items: { value: string }[]) {
+  if (expanded.value.length && !items.some((item) => item.value === expanded.value[0])) {
+    expanded.value = [];
+  }
+}
+const headers = computed(() => [
   { title: "Name", key: "name" },
   { title: "Department", key: "orgUnitName" },
-  { title: "Actions", key: "actions", sortable: false, fixed: "end" },
-];
+  ...(canWrite.value && units.value.length && teams.value.some((team) => team.canManage)
+    ? [
+        {
+          title: "Actions",
+          key: "actions",
+          sortable: false,
+          align: "end" as const,
+          fixed: "end" as const,
+        },
+      ]
+    : []),
+]);
 const sortBy = ref<Array<{ key: string; order: "asc" | "desc" }>>([{ key: "name", order: "asc" }]);
 const showForm = ref(false);
 const editingId = ref<number | null>(null);
@@ -160,25 +195,28 @@ const confirmMessage = computed(() =>
 function clearFilters() {
   search.value = "";
 }
-async function load() {
+let session: AbortController;
+async function load(signal: AbortSignal) {
   if (!canView.value) return;
   loading.value = true;
   pageError.value = "";
   try {
-    const response = await fetch("/api/teams");
+    const response = await fetch("/api/teams", { signal });
     if (!response.ok)
       throw new Error(
         response.status === 403 ? "Team viewing access required." : "Unable to load teams."
       );
     const result = (await response.json()) as TeamManagementData;
+    if (signal.aborted) return;
     units.value = result.departments;
     teams.value = result.teams;
   } catch (error) {
+    if (signal.aborted) return;
     teams.value = [];
     units.value = [];
     pageError.value = error instanceof Error ? error.message : "Unable to load teams.";
   } finally {
-    loading.value = false;
+    if (!signal.aborted) loading.value = false;
   }
 }
 function edit(team: Team | null) {
@@ -213,6 +251,7 @@ function requestDelete() {
 }
 async function commit() {
   if (!canManageSelection.value || busy.value) return;
+  const { signal } = session;
   busy.value = true;
   confirmError.value = "";
   try {
@@ -233,16 +272,35 @@ async function commit() {
       const result = (await response.json().catch(() => null)) as { error?: unknown } | null;
       throw new Error(typeof result?.error === "string" ? result.error : "Unable to update team.");
     }
+    if (signal.aborted) return;
     showConfirm.value = false;
     showForm.value = false;
-    await load();
-    if (pageError.value)
+    await load(signal);
+    if (!signal.aborted && pageError.value)
       pageError.value = `The change was saved, but the team list could not be refreshed. ${pageError.value}`;
   } catch (error) {
-    confirmError.value = error instanceof Error ? error.message : "Unable to update team.";
+    if (!signal.aborted)
+      confirmError.value = error instanceof Error ? error.message : "Unable to update team.";
   } finally {
-    busy.value = false;
+    if (!signal.aborted) busy.value = false;
   }
 }
-onMounted(load);
+watch(
+  [sessionRevision, employeeId, role],
+  (_, __, onCleanup) => {
+    session = new AbortController();
+    const controller = session;
+    onCleanup(() => controller.abort());
+    expanded.value = [];
+    teams.value = [];
+    units.value = [];
+    showForm.value = false;
+    showConfirm.value = false;
+    busy.value = false;
+    loading.value = false;
+    pageError.value = "";
+    if (canView.value) void load(controller.signal);
+  },
+  { immediate: true }
+);
 </script>

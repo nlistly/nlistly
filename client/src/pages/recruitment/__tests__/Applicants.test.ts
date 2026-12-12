@@ -3,6 +3,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { createRouter, createMemoryHistory } from "vue-router";
 import type { ApplicantProfile, ApplicantProfileDetail, SecurityRole } from "@nlistly/shared";
 import Applicants from "@/pages/recruitment/Applicants.vue";
+import ApplicantEmployeeDialog from "@/components/recruitment/ApplicantEmployeeDialog.vue";
 import { adoptSession, clearSession } from "@/composables/platform/useCurrentUser";
 
 const SLOT = { template: "<div><slot /></div>" };
@@ -57,14 +58,7 @@ const candidate = (over: Partial<ApplicantProfile> = {}): ApplicantProfile => ({
   applicationCount: 0,
   ...over,
 });
-async function mountPage(
-  role: SecurityRole = "recruiter",
-  seed: ApplicantProfileDetail = { ...candidate(), applications: [] },
-  units = [
-    { id: 4, name: "SDG", parentId: null },
-    { id: 5, name: "Research", parentId: null },
-  ]
-) {
+function signIn(role: SecurityRole) {
   adoptSession({
     username: "manager",
     displayName: null,
@@ -75,6 +69,16 @@ async function mountPage(
     preferredScheme: null,
     preferredMode: null,
   });
+}
+async function mountPage(
+  role: SecurityRole = "recruiter",
+  seed: ApplicantProfileDetail = { ...candidate(), applications: [] },
+  units = [
+    { id: 4, name: "SDG", parentId: null },
+    { id: 5, name: "Research", parentId: null },
+  ]
+) {
+  signIn(role);
   let detail = structuredClone(seed);
   const calls: { url: string; method: string; body: unknown }[] = [];
   const fetchMock = vi.fn(
@@ -280,6 +284,73 @@ describe("Applicants", () => {
         .findAll("button")
         .some((button) => button.attributes("data-to") === "/employees?employeeId=71")
     ).toBe(true);
+  });
+  it("links a graduate to a confirmed active employee without fetching creation options", async () => {
+    signIn("manager");
+    const profile = { ...candidate(), applications: [] };
+    const employees = [
+      { id: 71, firstName: "Ada", lastName: "Employee", disabled: false },
+      { id: 72, firstName: "Former", lastName: "Employee", disabled: true },
+    ];
+    let mismatch = true;
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/employees") return Response.json(employees);
+      if (url === "/api/applicant-profiles/11/employee" && init?.method === "POST") {
+        expect(JSON.parse(String(init.body))).toEqual({
+          employeeId: 71,
+          requireActiveEmployee: true,
+        });
+        profile.employeeId = 71;
+        return Response.json(profile);
+      }
+      if (url === "/api/applicant-profiles/11") {
+        if (profile.employeeId !== null && mismatch)
+          return Response.json({ ...profile, employeeId: 99 });
+        return Response.json(profile);
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const wrapper = mount(ApplicantEmployeeDialog, {
+      props: { profileId: 11, linkOnly: true },
+      global: { stubs: { ...STUBS, "v-autocomplete": STUBS["v-select"] } },
+    });
+    await flushPromises();
+    expect(wrapper.find('[data-test="employee-mode"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="employee-department"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("Ada Applicant");
+    expect(wrapper.get('[data-test="existing-employee"]').text()).not.toContain("Former Employee");
+    await wrapper.get('[data-test="existing-employee"]').setValue("71");
+    await wrapper.get("form").trigger("submit");
+    const confirmation = wrapper.getComponent(STUBS["confirm-dialog"]);
+    expect(confirmation.attributes("message")).toContain("Ada Applicant");
+    expect(confirmation.attributes("message")).toContain("Ada Employee (#71)");
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      "/api/applicant-profiles/11",
+      "/api/employees",
+    ]);
+    await wrapper.get("[data-confirm] button").trigger("click");
+    await flushPromises();
+    expect(wrapper.emitted("saved")).toBeUndefined();
+    expect(wrapper.text()).toContain(
+      "The applicant record does not show the expected employee link."
+    );
+    mismatch = false;
+    await wrapper
+      .findAll("button")
+      .find((b) => b.text() === "Check link")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.emitted("saved")).toEqual([
+      [expect.objectContaining({ id: 11, employeeId: 71 })],
+    ]);
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      "/api/applicant-profiles/11",
+      "/api/employees",
+      "/api/applicant-profiles/11/employee",
+      "/api/applicant-profiles/11",
+      "/api/applicant-profiles/11",
+    ]);
   });
   it("shows read-only applicant names without standalone create or save actions", async () => {
     const { wrapper, calls, click } = await mountPage(

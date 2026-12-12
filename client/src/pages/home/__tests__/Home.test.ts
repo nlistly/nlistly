@@ -73,7 +73,7 @@ function jsonResponse(body: unknown, ok = true, status = 200) {
   } as unknown as Response;
 }
 
-function userActionList(): HomeActionsResponse {
+function userActionList(upcomingCount = 0): HomeActionsResponse {
   return {
     role: "user",
     actions: [
@@ -81,7 +81,7 @@ function userActionList(): HomeActionsResponse {
         id: "upcoming-interviews",
         label: "Upcoming interviews",
         icon: "mdi-calendar-clock-outline",
-        count: 0,
+        count: upcomingCount,
         minRole: "user",
       },
       {
@@ -96,7 +96,7 @@ function userActionList(): HomeActionsResponse {
 }
 
 function managerActionList(): HomeActionsResponse {
-  const base = userActionList();
+  const base = userActionList(1);
   const userItems = base.actions;
   base.actions = [
     {
@@ -296,18 +296,23 @@ describe("Home.vue home-action navigation", () => {
     }
   );
 
-  it("keeps the administrator action selectable when empty without inventing work or reading private lists", async () => {
+  it("shows a single caught-up state without navigation or detail reads when every count is zero", async () => {
     const { wrapper } = await mountHome({
       session: sessionUser("admin"),
       path: "/#admin-skill-requests",
-      list: () => ({ role: "admin", actions: [] }),
+      list: () => ({
+        role: "admin",
+        actions: [
+          ...userActionList().actions.map((action) => ({ ...action, count: 0 })),
+          { ...graduatePlacementAction, count: 0, minRole: "graduate" },
+          { ...capabilityHomeActions.dueSoon, count: 0, minRole: "user" },
+          { ...adminHomeActions.skillRequests, count: 0, minRole: "admin" },
+        ],
+      }),
     });
-    const button = wrapper.get('section[aria-label="Administration"] button');
-    expect(button.attributes("aria-label")).toContain("Nothing due");
-    expect(wrapper.get('[data-test="home-action-detail"]').text()).toContain(
-      "Nothing here right now. You're all caught up."
-    );
-    expect(wrapper.get('[data-test="home-action-detail"]').find("a").exists()).toBe(false);
+    expect(wrapper.find('nav[aria-label="Home actions"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("Nothing here right now. You're all caught up.");
+    expect(wrapper.find("a").exists()).toBe(false);
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/items"))).toBe(false);
     wrapper.unmount();
   });
@@ -354,38 +359,85 @@ describe("Home.vue home-action navigation", () => {
     wrapper.unmount();
   });
 
-  it.each(["recruitment-only", "empty"] as const)(
-    "keeps four selectable empty Capability categories for a successful %s action list",
-    async (mode) => {
-      const { wrapper } = await mountHome({
-        list: () => (mode === "empty" ? { role: "user", actions: [] } : userActionList()),
-        session: sessionUser(),
-      });
-      const navigation = wrapper.get('nav[aria-label="Home actions"]');
-      expect(navigation.text()).toContain("Capability");
-      const categories = navigation.get('section[aria-label="Capability"]').findAll("button");
-      expect(categories.map((category) => category.get(".v-list-item-title").text())).toEqual([
-        "Due development items",
-        "Incomplete reviews",
-        "Reviews to assess",
-        "Role interest updates",
-      ]);
-      expect(navigation.text()).not.toContain("Nothing here right now. You're all caught up.");
-      if (mode === "empty")
-        expect(wrapper.text()).toContain("Nothing here right now. You're all caught up.");
-      for (const category of categories) {
-        expect(category.attributes("aria-label")).toContain("Nothing due");
-        await category.trigger("click");
-        await flushPromises();
-        const pane = wrapper.get('[data-test="home-action-detail"]');
-        expect(pane.get("h3").text()).toBe(category.get(".v-list-item-title").text());
-        expect(pane.text()).toContain("Nothing here right now. You're all caught up.");
-        expect(pane.find("a").exists()).toBe(false);
-      }
-      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/capability"))).toBe(false);
-      wrapper.unmount();
+  it("orders the active groups and omits individual empty actions within them", async () => {
+    const { wrapper } = await mountHome({
+      session: sessionUser("admin"),
+      list: () => ({
+        role: "admin",
+        actions: [
+          ...userActionList().actions,
+          { ...capabilityHomeActions.selfAssessments, count: 0, minRole: "user" },
+          { ...capabilityHomeActions.interests, count: 2, minRole: "user" },
+          { ...adminHomeActions.feedback, count: 1, minRole: "admin" },
+          {
+            id: "induction-work",
+            label: "Outstanding induction work",
+            icon: "mdi-clipboard-check-outline",
+            count: 2,
+            minRole: "induction",
+          },
+          { ...graduateUpcomingRotationsAction, count: 0, minRole: "graduate" },
+          { ...graduatePlacementAction, count: 1, minRole: "graduate" },
+        ],
+      }),
+    });
+    const groups = wrapper.get('nav[aria-label="Home actions"]').findAll("section");
+    expect(groups.map((group) => group.attributes("aria-label"))).toEqual([
+      "Graduates",
+      "Induction",
+      "Recruitment",
+      "Capability",
+      "Administration",
+    ]);
+    expect(
+      groups.map((group) => group.findAll(".v-list-item-title").map((title) => title.text()))
+    ).toEqual([
+      [graduatePlacementAction.label],
+      ["Outstanding induction work"],
+      ["Notes to publish"],
+      ["Role interest updates"],
+      ["Pending submissions"],
+    ]);
+    expect(wrapper.get('[aria-pressed="true"]').text()).toContain(graduatePlacementAction.label);
+    wrapper.unmount();
+  });
+
+  it("does not select or request inactive and unknown bookmarks when other actions are available", async () => {
+    const { wrapper, router } = await mountHome({
+      session: sessionUser("admin"),
+      path: "/?keep=yes#upcoming-interviews",
+      list: () => ({
+        role: "admin",
+        actions: [
+          ...userActionList().actions,
+          { ...capabilityHomeActions.dueSoon, count: 1, minRole: "user" },
+          { ...capabilityHomeActions.overdue, count: 0, minRole: "user" },
+          { ...adminHomeActions.feedback, count: 1, minRole: "admin" },
+        ],
+      }),
+    });
+    for (const id of [
+      "upcoming-interviews",
+      "capability-reviews-to-assess",
+      capabilityHomeActions.overdue.id,
+      adminHomeActions.skillRequests.id,
+      "unknown-action",
+    ]) {
+      await router.push({ query: { keep: "yes" }, hash: `#${id}` });
+      await flushPromises();
+      expect(wrapper.find('[aria-pressed="true"]').exists()).toBe(false);
+      expect(wrapper.get('[data-test="home-action-detail"]').text()).toContain("Choose an action");
+      expect(router.currentRoute.value.hash).toBe(`#${id}`);
     }
-  );
+    await router.push({ query: { keep: "yes" }, hash: `#${adminHomeActions.feedback.id}` });
+    await flushPromises();
+    expect(wrapper.get('[aria-pressed="true"]').text()).toContain("Pending submissions");
+    expect(wrapper.get('[data-test="home-action-detail"] a').attributes("href")).toBe(
+      "/admin/feedback"
+    );
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/items"))).toBe(false);
+    wrapper.unmount();
+  });
 
   it("selects four icon-and-count Capability categories and shows their queue details only in the right pane", async () => {
     const definitions = Object.values(capabilityHomeActions);
@@ -531,7 +583,7 @@ describe("Home.vue home-action navigation", () => {
         }),
       });
       const navigation = wrapper.get('nav[aria-label="Home actions"]');
-      expect(navigation.findAll("button")).toHaveLength(4);
+      expect(navigation.findAll("button")).toHaveLength(1);
       const category = navigation.get('button[aria-pressed="true"]');
       expect(category.attributes("aria-label")).toContain("47 awaiting your action");
       expect(router.currentRoute.value.path).toBe("/");
@@ -613,23 +665,20 @@ describe("Home.vue home-action navigation", () => {
     );
   });
 
-  it("renders one category per user-visible action with accessible counts and selects positive work first", async () => {
+  it("hides groups without work and selects the active recruitment action with its accessible count", async () => {
     const { wrapper } = await mountHome({
       list: userActionList,
       session: sessionUser("user"),
     });
 
     const rows = wrapper.findAll('section[aria-label="Recruitment"] button[aria-pressed]');
-    expect(rows).toHaveLength(2);
-    expect(rows.map((r) => r.find(".v-list-item-title").text())).toEqual([
-      "Upcoming interviews",
-      "Notes to publish",
-    ]);
-
-    expect(rows[0]!.attributes("aria-label")).toContain("Nothing due");
-    expect(rows[1]!.attributes("aria-label")).toContain("1 awaiting your action");
-    expect(rows[0]!.attributes("aria-pressed")).toBe("false");
-    expect(rows[1]!.attributes("aria-pressed")).toBe("true");
+    expect(
+      wrapper.findAll("nav section").map((section) => section.attributes("aria-label"))
+    ).toEqual(["Recruitment"]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.get(".v-list-item-title").text()).toBe("Notes to publish");
+    expect(rows[0]!.attributes("aria-label")).toContain("1 awaiting your action");
+    expect(rows[0]!.attributes("aria-pressed")).toBe("true");
   });
 
   it("renders the full (wider) set for a manager", async () => {
@@ -663,7 +712,8 @@ describe("Home.vue home-action navigation", () => {
   it("switches the single detail pane without re-reading cached categories or collapsing the selection", async () => {
     let upcomingFetches = 0;
     const { wrapper } = await mountHome({
-      list: userActionList,
+      list: () => userActionList(1),
+      path: "/#publish-notes",
       session: sessionUser("user"),
       itemsFor: (id) => {
         if (id === "upcoming-interviews") upcomingFetches += 1;

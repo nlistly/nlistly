@@ -672,11 +672,12 @@ describe("self-reported skills and reporting-line profiles", () => {
       path: "/capability/team/skills",
       fetch: skillsRead,
     });
-    expect(wrapper.text()).toContain("Self-reported");
-    expect(wrapper.text()).toContain("not assessed proficiency or qualification awards");
-    expect(wrapper.get('[data-test="skills-profile"]').text()).toContain("Ada One");
-    expect(wrapper.get('[data-test="skills-profile"]').text()).toContain("Drawing");
-    expect(wrapper.get('[data-test="skills-profile"]').text()).toContain("Archived");
+    const profile = wrapper.get('[data-test="skills-profile"]');
+    expect(profile.text()).toContain("Ada One");
+    expect(profile.text()).toContain("Self-reported skills and interests");
+    const interest = profile.get('[data-test="interests-list"] [data-test="skill-chip"]');
+    expect(interest.text()).toContain("Drawing");
+    expect(interest.text()).toContain("(Archived)");
     expect(
       wrapper
         .get('button[aria-label="View skills and interests for Ada One"]')

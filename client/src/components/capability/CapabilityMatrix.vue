@@ -1,32 +1,19 @@
 <template>
   <section>
     <h3>Public qualification recognition</h3>
-    <p>
-      Public qualification facts only - all current active team employees, including those without a
-      role. Awards overlap; columns must not be summed as unique people. Recognition is not an
-      individual criterion rating.
-    </p>
     <v-text-field
       v-model="search"
       label="Search public recognition matrix"
       density="compact"
       variant="outlined"
       clearable />
-    <p>
-      Search by employee name or current role. Use Tab or the arrow keys to focus cells, then Enter
-      or Space to see qualification details.
-    </p>
     <div
       ref="viewport"
       class="matrix-viewport"
       tabindex="0"
       aria-label="Public qualification matrix, scroll horizontally for all columns">
       <table>
-        <caption>
-          {{ team.team.name }}
-          · Current active team · As at
-          {{ team.asAt }}
-        </caption>
+        <caption>Team {{ team.team.name }}</caption>
         <thead>
           <tr>
             <th scope="col">Employee / current role</th>
@@ -40,11 +27,7 @@
             <th scope="row">
               {{ employee.firstName }} {{ employee.lastName }}
               <small>
-                {{
-                  employee.role
-                    ? `${employee.role.name} · ${employee.role.title}`
-                    : "No role assigned"
-                }}
+                {{ employee.role ? employee.role.name : "No role assigned" }}
               </small>
             </th>
             <td v-for="(q, col) in team.matrix.qualifications" :key="q.id">
@@ -71,7 +54,6 @@
     <aside data-test="qualification-context" aria-live="polite">
       <h4>Selected qualification context</h4>
       <p>{{ selectedText || "Select a public qualification cell." }}</p>
-      <p>No private scores, assessment evidence or source-review links are available here.</p>
     </aside>
   </section>
 </template>

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createMemoryHistory, createRouter } from "vue-router";
-import { flushPromises, mount } from "@vue/test-utils";
+import { type DOMWrapper, flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, ref } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
 import { components, createVuetify } from "vuetify/dist/vuetify.js";
@@ -50,7 +50,10 @@ const stubs = {
   "v-card-title": Panel,
   "v-card-text": Panel,
   "v-card-subtitle": Panel,
-  "v-dialog": { props: ["modelValue"], template: '<div v-if="modelValue"><slot /></div>' },
+  "v-dialog": {
+    props: ["modelValue"],
+    template: '<div v-if="modelValue" role="dialog"><slot /></div>',
+  },
   "v-form": { template: "<form><slot /></form>" },
   "v-btn": {
     props: ["type", "disabled"],
@@ -81,6 +84,94 @@ function mountWorkspace() {
     global: { stubs, plugins: [createVuetify({ components })] },
   });
 }
+
+function rotationDisclosure(drawer: Pick<DOMWrapper<Element>, "get">, rotationId: number) {
+  return drawer.get<HTMLDetailsElement>(`details#rotation-${rotationId}`);
+}
+
+function graduateRecord(drawer: Pick<DOMWrapper<Element>, "findAll">) {
+  return drawer
+    .findAll<HTMLDetailsElement>("details")
+    .find((section) => section.get("summary").text().includes("Graduate record"))!;
+}
+
+function fieldValue(section: Pick<DOMWrapper<Element>, "findAll">, label: string) {
+  const term = section.findAll("dt").find((field) => field.text() === label);
+  const definition = term?.element.nextElementSibling;
+  expect(definition?.tagName).toBe("DD");
+  return definition!.textContent?.trim();
+}
+
+it.each(["saved", "close after write"] as const)(
+  "refreshes the open graduate drawer after linking (%s)",
+  async (outcome) => {
+    settingsRole.value = "admin";
+    const workspace = workspaceFixture();
+    const row = workspace.graduates[0]!;
+    row.linkableApplicantProfileId = 83;
+    const fetcher = vi.fn(async () => Response.json(workspace));
+    vi.stubGlobal("fetch", fetcher);
+    const wrapper = mount(GraduateWorkspacePage, {
+      global: {
+        plugins: [createVuetify({ components })],
+        stubs: {
+          ...stubs,
+          ApplicantEmployeeDialog: {
+            name: "ApplicantEmployeeDialog",
+            props: { profileId: Number, linkOnly: Boolean },
+            emits: ["close", "saved"],
+            template:
+              '<div role="dialog"><button @click="$emit(\'close\')">Cancel link</button></div>',
+          },
+        },
+      },
+    });
+    await flushPromises();
+    await wrapper.get("tbody tr").trigger("click");
+    const drawer = wrapper.get('[role="dialog"][aria-label="Unlinked graduate"]');
+    const linkButton = () =>
+      drawer.findAll("button").find((item) => item.text() === "Link employee");
+    await linkButton()!.trigger("click");
+    const dialog = () => wrapper.getComponent({ name: "ApplicantEmployeeDialog" });
+    expect(dialog().props()).toMatchObject({ profileId: 83, linkOnly: true });
+    await dialog().get("button").trigger("click");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await linkButton()!.trigger("click");
+    row.employeeId = 7;
+    delete row.linkableApplicantProfileId;
+    if (outcome === "saved") dialog().vm.$emit("saved", { id: 83, employeeId: 7 });
+    else dialog().vm.$emit("close", true);
+    await flushPromises();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(wrapper.get('[role="dialog"][aria-label="Unlinked graduate"]').element).toBe(
+      drawer.element
+    );
+    expect(linkButton()).toBeUndefined();
+    expect(fieldValue(graduateRecord(drawer), "Employee record")).toBe("Linked");
+    expect(
+      drawer.findAll("button").find((item) => item.text() === "Start rotation")!.element.disabled
+    ).toBe(false);
+  }
+);
+
+it.each([
+  ["admin", undefined],
+  ["graduate", 83],
+] as const)("requires link eligibility and people access (%s, %s)", async (role, profileId) => {
+  settingsRole.value = role;
+  const workspace = workspaceFixture();
+  if (profileId) workspace.graduates[0]!.linkableApplicantProfileId = profileId;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(workspace))
+  );
+  const wrapper = mountWorkspace();
+  await flushPromises();
+  await wrapper.get("tbody tr").trigger("click");
+  const drawer = wrapper.get('[role="dialog"]');
+  expect(drawer.text()).toContain("active employee record");
+  expect(drawer.findAll("button").some((item) => item.text() === "Link employee")).toBe(false);
+});
 
 it("routes graduate coordinators, managers and administrators to the workspace", () => {
   const route = appRoutes().find((route) => route.path === "/graduates");
@@ -151,6 +242,7 @@ it("allows an induction enrolment but disables activation for a graduate without
   expect(wrapper.text()).toContain("ENG-0063");
   expect(button("Start rotation").element.disabled).toBe(true);
   expect(button("Edit planned rotation").element.disabled).toBe(false);
+  await wrapper.get('button[aria-label="Close graduate details"]').trigger("click");
   await button("Enrol employee").trigger("click");
   await wrapper.get('select[aria-label="Active employee"]').setValue("7");
   await wrapper.get('input[aria-label="Enroll into induction"]').setValue(true);
@@ -179,11 +271,15 @@ it("shows the induction cohort in the table and selected graduate details", asyn
   const [assigned, unassigned] = wrapper.findAll("tbody tr");
   expect(assigned!.text()).toContain("June starters");
   expect(unassigned!.text()).toContain("Not assigned");
-  const detail = wrapper.get('section[aria-label="Graduate details"]');
   await assigned!.trigger("click");
-  expect(detail.text()).toContain("Induction cohort · June starters");
+  let record = graduateRecord(wrapper.get('[role="dialog"]'));
+  await record.get("summary").trigger("click");
+  expect(fieldValue(record, "Induction cohort")).toBe("June starters");
+  await wrapper.get('button[aria-label="Close graduate details"]').trigger("click");
   await unassigned!.trigger("click");
-  expect(detail.text()).toContain("Induction cohort · Not assigned");
+  record = graduateRecord(wrapper.get('[role="dialog"]'));
+  await record.get("summary").trigger("click");
+  expect(fieldValue(record, "Induction cohort")).toBe("Not assigned");
 });
 
 it("assigns a cohort through the details dialog even after permanent placement", async () => {
@@ -208,7 +304,9 @@ it("assigns a cohort through the details dialog even after permanent placement",
   const wrapper = mountWorkspace();
   await flushPromises();
   await wrapper.get("tbody tr").trigger("click");
-  const detail = wrapper.get('section[aria-label="Graduate details"]');
+  const detail = wrapper.get('.record-detail-drawer[role="dialog"]');
+  const record = graduateRecord(detail);
+  expect(record.element.open).toBe(true);
   const action = () =>
     detail.findAll("button").find((button) => button.text() === "Enroll into induction");
   expect(action()).toBeDefined();
@@ -223,7 +321,8 @@ it("assigns a cohort through the details dialog even after permanent placement",
     "/api/graduates/commands",
     "/api/graduates",
   ]);
-  expect(detail.text()).toContain("Induction cohort · June starters");
+  expect(graduateRecord(detail).element.open).toBe(true);
+  expect(fieldValue(graduateRecord(detail), "Induction cohort")).toBe("June starters");
   expect(action()).toBeUndefined();
   expect(wrapper.find("form").exists()).toBe(false);
 });
@@ -252,7 +351,8 @@ it.each([
     const wrapper = mountWorkspace();
     await flushPromises();
     await wrapper.get("tbody tr").trigger("click");
-    const detail = wrapper.get('section[aria-label="Graduate details"]');
+    const detail = wrapper.get('.record-detail-drawer[role="dialog"]');
+    await graduateRecord(detail).get("summary").trigger("click");
     expect(detail.text()).toContain(message);
     const button = detail.findAll("button").find((item) => item.text() === "Enroll into induction");
     if (state === "available") expect(button?.element.disabled).toBe(true);
@@ -261,7 +361,7 @@ it.each([
   }
 );
 
-it("switches the detail panel by selecting rows in the graduate table", async () => {
+it("opens a graduate drawer from the table and returns to the filtered list on close", async () => {
   const workspace = workspaceFixture();
   workspace.graduates.push({
     ...workspace.graduates[0]!,
@@ -278,30 +378,32 @@ it("switches the detail panel by selecting rows in the graduate table", async ()
   const wrapper = mountWorkspace();
   await flushPromises();
 
-  const list = wrapper.get('section[aria-labelledby="graduate-list-title"]');
-  const detail = wrapper.get('section[aria-label="Graduate details"]');
-  expect(detail.text()).toContain("Select a graduate to view their details.");
+  const list = wrapper.get('section[aria-label="Graduate list"]');
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
   const table = list.get("table");
   expect(table.get("thead").text()).toContain("Status");
   const [first, second] = table.findAll("tbody tr");
   expect(first!.text()).toContain("Unlinked graduate");
   expect(second!.text()).toContain("Second graduate");
-  await first!.trigger("click");
+  await first!.get('button[aria-haspopup="dialog"]').trigger("click");
   expect(first!.classes()).toContain("graduate-row-selected");
-  expect(detail.text()).toContain("ENG-0063");
-  expect(detail.text()).toContain("First rotation");
-  await table.findAll("tbody tr")[1]!.trigger("click");
+  const firstDrawer = wrapper.get('[role="dialog"][aria-label="Unlinked graduate"]');
+  expect(firstDrawer.text()).toContain("ENG-0063");
+  expect(firstDrawer.text()).toContain("First rotation");
+  await firstDrawer.get('button[aria-label="Close graduate details"]').trigger("click");
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
   expect(first!.classes()).not.toContain("graduate-row-selected");
-  expect(second!.classes()).toContain("graduate-row-selected");
-  expect(detail.text()).toContain("ENG-0072");
-  expect(detail.text()).not.toContain("First rotation");
-  expect(table.findAll("tbody tr")).toHaveLength(2);
-  expect(table.get("tbody tr.graduate-row-selected").text()).toContain("Second graduate");
 
   await list.get('input[type="text"]').setValue("Second");
   expect(table.findAll("tbody tr")).toHaveLength(1);
+  await table.get("tbody tr").trigger("click");
+  const secondDrawer = wrapper.get('[role="dialog"][aria-label="Second graduate"]');
+  expect(secondDrawer.text()).toContain("ENG-0072");
+  expect(secondDrawer.text()).not.toContain("First rotation");
+  await secondDrawer.get('button[aria-label="Close graduate details"]').trigger("click");
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  expect(table.findAll("tbody tr")).toHaveLength(1);
   expect(table.get("tbody tr").text()).toContain("Second graduate");
-  expect(detail.text()).toContain("ENG-0072");
 });
 
 function workspaceFixture(): GraduateWorkspace {
@@ -346,6 +448,74 @@ function workspaceFixture(): GraduateWorkspace {
   };
 }
 
+it("opens the next rotation, keeps other rotations independently expandable and resets the record on selection", async () => {
+  const workspace = workspaceFixture();
+  const graduate = workspace.graduates[0]!;
+  const first = graduate.rotations[0]!;
+  const next = {
+    ...first,
+    id: 18,
+    position: 2,
+    title: "Second rotation",
+    leadId: null,
+    teamId: null,
+    orgUnitId: null,
+    startsOn: "2027-07-01",
+    endsOn: "2028-01-01",
+  };
+  graduate.rotations.push(next, {
+    ...next,
+    id: 19,
+    position: 3,
+    title: "Third rotation",
+    startsOn: "2028-01-01",
+    endsOn: "2028-07-01",
+  });
+  graduate.placementDueRotationId = next.id;
+  first.startedAt = "2027-01-01T00:00:00Z";
+  first.completedAt = "2027-06-30T00:00:00Z";
+  workspace.graduates.push({
+    ...graduate,
+    id: 3,
+    name: "Other graduate",
+    placementDueRotationId: null,
+    rotations: [{ ...next, id: 20, position: 1 }],
+  });
+  const fetcher = vi.fn(async () => Response.json(workspace));
+  vi.stubGlobal("fetch", fetcher);
+  const wrapper = mountWorkspace();
+  await flushPromises();
+  const [firstRow, otherRow] = wrapper.findAll("tbody tr");
+  await firstRow!.trigger("click");
+  const drawer = wrapper.get('[role="dialog"]');
+  expect(drawer.text()).toContain("1 of 3 completed");
+  const completed = rotationDisclosure(drawer, first.id);
+  const planned = rotationDisclosure(drawer, next.id);
+  expect(completed.element.open).toBe(false);
+  expect(planned.element.open).toBe(true);
+  expect(rotationDisclosure(drawer, 19).element.open).toBe(false);
+  expect(completed.get("summary").text()).toContain("Completed");
+  expect(planned.get("summary").text()).toContain("Planned");
+  expect(planned.findAll("button").map((button) => button.text())).toContain("Assign placement");
+  expect(
+    planned.findAll("button").find((button) => button.text() === "Start rotation")!.element.disabled
+  ).toBe(true);
+  await completed.get("summary").trigger("click");
+  expect(completed.element.open).toBe(true);
+  expect(planned.element.open).toBe(true);
+  const record = graduateRecord(drawer);
+  expect(record.element.open).toBe(false);
+  await record.get("summary").trigger("click");
+  expect(record.element.open).toBe(true);
+  expect(record.text()).toContain("ENG-0063");
+  await drawer.get('button[aria-label="Close graduate details"]').trigger("click");
+  await otherRow!.trigger("click");
+  const otherDrawer = wrapper.get('[role="dialog"][aria-label="Other graduate"]');
+  expect(rotationDisclosure(otherDrawer, 20).element.open).toBe(true);
+  expect(graduateRecord(otherDrawer).element.open).toBe(false);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it("starts a linked graduate rotation and refreshes the workspace", async () => {
   const workspace = workspaceFixture();
   const graduate = workspace.graduates[0]!;
@@ -369,6 +539,10 @@ it("starts a linked graduate rotation and refreshes the workspace", async () => 
   await wrapper.get("form").trigger("submit");
   await flushPromises();
   expect(wrapper.text()).not.toContain("Withdraw enrolment");
+  const active = rotationDisclosure(wrapper.get('[role="dialog"]'), rotation.id);
+  expect(active.element.open).toBe(true);
+  expect(active.get("summary").text()).toContain("Active");
+  expect(active.findAll("button").map((button) => button.text())).toContain("Complete rotation");
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
@@ -388,6 +562,7 @@ it("requires a withdrawal reason and retains the planned record without operatio
   const wrapper = mountWorkspace();
   await flushPromises();
   await wrapper.get("tbody tr").trigger("click");
+  await graduateRecord(wrapper.get('[role="dialog"]')).get("summary").trigger("click");
   await wrapper
     .findAll("button")
     .find((button) => button.text() === "Withdraw enrolment")!
@@ -523,16 +698,25 @@ it("deep-links to the due rotation and offers an outside lead across teams", asy
     history: createMemoryHistory(),
     routes: [{ path: "/graduates", component: GraduateWorkspacePage }],
   });
-  await router.push("/graduates?graduate=2#rotation-18");
+  await router.push("/graduates?from=home&graduate=2#rotation-18");
   const wrapper = mount(GraduateWorkspacePage, {
+    attachTo: document.body,
     global: { stubs, plugins: [router, createVuetify({ components })] },
   });
   await flushPromises();
-  expect(wrapper.get("#rotation-17").text()).toContain("Historical lead · hld");
-  const target = wrapper.get("#rotation-18");
+  const drawer = wrapper.get('[role="dialog"][aria-label="Unlinked graduate"]');
+  const firstRotation = rotationDisclosure(drawer, first.id);
+  const target = rotationDisclosure(drawer, later.id);
+  expect(firstRotation.element.open).toBe(false);
+  expect(target.element.open).toBe(true);
   expect(target.classes()).toContain("border-primary");
   expect(target.text()).toContain("Assign a placement and lead");
-  await target.get("button").trigger("click");
+  await firstRotation.get("summary").trigger("click");
+  expect(fieldValue(firstRotation, "Rotation lead")).toBe("Historical lead · hld");
+  await target
+    .findAll("button")
+    .find((button) => button.text() === "Assign placement")!
+    .trigger("click");
   await wrapper.get('select[aria-label="Placement type"]').setValue("outside");
   expect(wrapper.find('select[aria-label="Team and department"]').exists()).toBe(false);
   const lead = wrapper.get('select[aria-label="Rotation lead"]');
@@ -541,8 +725,28 @@ it("deep-links to the due rotation and offers an outside lead across teams", asy
   await lead.setValue("11");
   await wrapper.get("form").trigger("submit");
   await flushPromises();
-  expect(target.text()).toContain("Outside department · Lead Outside lead");
+  expect(target.element.open).toBe(true);
+  expect(fieldValue(target, "Placement")).toBe("Outside department");
+  expect(fieldValue(target, "Rotation lead")).toBe("Outside lead");
   expect(target.text()).not.toContain("Assign a placement and lead");
+  expect(target.findAll("button").some((button) => button.text() === "Assign placement")).toBe(
+    false
+  );
+  expect(firstRotation.element.open).toBe(true);
+  await firstRotation.get("summary").trigger("click");
+  expect(firstRotation.element.open).toBe(false);
+  const scroll = vi.fn(() => expect(firstRotation.element.open).toBe(true));
+  firstRotation.element.scrollIntoView = scroll;
+  await router.push("/graduates?from=home&graduate=2#rotation-17");
+  await flushPromises();
+  expect(scroll).toHaveBeenCalled();
+  await drawer.get('button[aria-label="Close graduate details"]').trigger("click");
+  await flushPromises();
+  expect(router.currentRoute.value.fullPath).toBe("/graduates?from=home");
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  await router.push("/graduates?from=home&graduate=2#rotation-18");
+  await flushPromises();
+  expect(rotationDisclosure(wrapper.get('[role="dialog"]'), later.id).element.open).toBe(true);
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
@@ -613,9 +817,7 @@ it("shows only actually active rotations in ordinal tabs and drops mismatched de
   expect(wrapper.get("tbody").text()).toContain("Operations third");
   for (const name of [planned.name, "Completed third", "Placed graduate", "Withdrawn graduate"])
     expect(wrapper.get("tbody").text()).not.toContain(name);
-  expect(wrapper.get('section[aria-label="Graduate details"]').text()).toContain(
-    "Select a graduate"
-  );
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
 });
 
 it("shows and combines programme placement and current rotation filters", async () => {

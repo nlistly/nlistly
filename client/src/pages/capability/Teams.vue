@@ -18,14 +18,6 @@
           variant="outlined"
           hide-details
           @update:model-value="selectTeam" />
-        <details class="mt-3 text-body-medium text-medium-emphasis">
-          <summary class="cursor-pointer">Which teams and employees are included?</summary>
-          <p class="mt-2">
-            You can view teams in your department scope and teams with an active direct or indirect
-            report. Administrators can view every team. Each report covers all active employees in
-            the team, including those without a job role.
-          </p>
-        </details>
       </v-card-text>
     </v-card>
     <template v-if="team">

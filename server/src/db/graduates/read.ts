@@ -10,7 +10,12 @@ import {
 import type { Database, Tx } from "../induction/common.js";
 import * as s from "../schema.js";
 import { graduateDepartment } from "./common.js";
-import { currentOperationalScope } from "../scope/operationalScope.js";
+import {
+  currentOperationalScope,
+  operationalProfilePredicate,
+  withOperationalAction,
+  withOperationalScope,
+} from "../scope/operationalScope.js";
 import { loadOrganisationScope } from "../organisation/organisation.js";
 import { CapabilityError } from "../../features/capability/capabilityError.js";
 import {
@@ -84,6 +89,15 @@ export async function readGraduateWorkspace(
   const manual = alias(e, "graduate_manual_employee");
   const linked = alias(e, "graduate_linked_employee");
   const inductionMembership = currentInductionMembership(tx);
+  // A profile link affects every application. Use the writer's people scope,
+  // independently of the grant that made this graduate programme visible.
+  const canLinkProfile =
+    hasAccessPermission(scope.baseRole, "manage:applicants", scope.specialistAssignments) &&
+    hasAccessPermission(scope.baseRole, "manage:people", scope.specialistAssignments)
+      ? withOperationalScope(scope, () =>
+          withOperationalAction("manage:people", () => operationalProfilePredicate(p.id, true))
+        )
+      : sql`false`;
   const rows = await tx
     .select({
       id: g.id,
@@ -99,6 +113,11 @@ export async function readGraduateWorkspace(
       applicationId: g.sourceApplicationId,
       sourceRarLink: s.rars.link,
       workforceId: g.workforceEmployeeId,
+      linkableProfileId: sql<
+        number | null
+      >`case when ${g.withdrawnAt} is null and ${g.placedAt} is null
+        and ${g.workforceEmployeeId} is null and ${p.employeeId} is null and ${canLinkProfile}
+        then ${p.id} end`.mapWith(p.id),
       profile: { first: p.firstName, last: p.lastName },
       manual: {
         id: manual.id,
@@ -228,6 +247,9 @@ export async function readGraduateWorkspace(
           row.inductionAssignmentRecorded
         ),
         employeeId,
+        ...(row.linkableProfileId === null
+          ? {}
+          : { linkableApplicantProfileId: row.linkableProfileId }),
         withdrawal:
           row.withdrawnAt && row.withdrawalReason !== null
             ? { at: row.withdrawnAt.toISOString(), reason: row.withdrawalReason }

@@ -15,3 +15,11 @@
   > :is(th, td) {
   border-color: rgba(var(--v-theme-on-surface), max(var(--v-border-opacity, 0.12), 0.25));
 }
+
+.subtable-parent-row[data-expanded="true"] > td {
+  background-color: rgba(var(--v-theme-primary), 0.14);
+}
+
+.v-data-table__tr.subtable-parent-row[data-expanded="true"] > td:first-child {
+  border-inline-start: 4px solid rgb(var(--v-theme-primary));
+}

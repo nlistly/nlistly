@@ -38,6 +38,13 @@ export function teamRoutes(options: TeamRouteOptions) {
       next(error);
     }
   });
+  router.get("/:id/members", async (req, res, next) => {
+    try {
+      res.json(await options.store.members(pathTeamId(req.params.id), options.username(req)));
+    } catch (error) {
+      next(error);
+    }
+  });
   router.post("/", async (req, res, next) => {
     try {
       res

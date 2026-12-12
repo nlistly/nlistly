@@ -7,239 +7,196 @@
 
   <action-items-empty-state v-else-if="rows.length === 0" />
 
-  <v-card v-else-if="action.id === graduateEnrolmentAction.id" variant="outlined" class="mb-8">
-    <v-data-table
-      :headers="graduateEnrolmentHeaders"
-      :items="graduateEnrolments"
-      item-value="graduateId"
-      :items-per-page="10">
-      <template #item="{ item }">
-        <tr>
-          <td>{{ item.graduateName }}</td>
-          <td>{{ item.needs.map((need) => graduateEnrolmentLabels[need]).join(" · ") }}</td>
-          <td>
-            <v-btn
-              size="small"
-              variant="tonal"
-              :to="homeActionTargetUrl(`/graduates?graduate=${item.graduateId}`, context)">
-              Open graduate
-            </v-btn>
-          </td>
-        </tr>
-      </template>
-    </v-data-table>
-  </v-card>
+  <HomeActionDetailTable
+    v-else-if="action.id === graduateEnrolmentAction.id"
+    :title="`${rows.length} graduate${rows.length === 1 ? '' : 's'} to enrol`"
+    hint="Open a graduate to complete the outstanding enrolment tasks."
+    :headers="graduateEnrolmentHeaders"
+    :items="graduateEnrolments"
+    item-value="graduateId">
+    <template #item="{ item }">
+      <tr>
+        <td>{{ item.graduateName }}</td>
+        <td>{{ item.needs.map((need) => graduateEnrolmentLabels[need]).join(" · ") }}</td>
+        <td>
+          <v-btn
+            size="small"
+            color="primary"
+            variant="tonal"
+            prepend-icon="mdi-arrow-right"
+            :to="homeActionTargetUrl(`/graduates?graduate=${item.graduateId}`, context)">
+            Open graduate
+          </v-btn>
+        </td>
+      </tr>
+    </template>
+  </HomeActionDetailTable>
 
-  <v-card
+  <HomeActionDetailTable
     v-else-if="
       action.id === graduatePlacementAction.id || action.id === graduateUpcomingRotationsAction.id
     "
-    variant="outlined"
-    class="mb-8">
-    <v-data-table
-      :headers="graduatePlacementHeaders"
-      :items="graduatePlacements"
-      item-value="rotationId"
-      :items-per-page="10">
-      <template #item="{ item }">
-        <tr>
-          <td>{{ item.graduateName }}</td>
-          <td>{{ item.title }}</td>
-          <td>{{ item.startsOn }}</td>
-          <td>
-            <v-btn
-              size="small"
-              variant="tonal"
-              :to="
-                homeActionTargetUrl(
-                  `/graduates?graduate=${item.graduateId}#rotation-${item.rotationId}`,
-                  context
-                )
-              ">
-              Open rotation
-            </v-btn>
-          </td>
-        </tr>
-      </template>
-    </v-data-table>
-  </v-card>
-
-  <v-card v-else-if="action.id === 'induction-work'" variant="outlined" class="mb-8">
-    <template #title>
-      <span class="text-wrap">
-        {{ inductionRows.length }} induction{{ inductionRows.length === 1 ? "" : "s" }} with pending
-        tasks
-      </span>
+    :title="rotationListTitle"
+    :hint="actionHint"
+    :headers="graduatePlacementHeaders"
+    :items="graduatePlacements"
+    item-value="rotationId">
+    <template #item="{ item }">
+      <tr>
+        <td>{{ item.graduateName }}</td>
+        <td>{{ item.title }}</td>
+        <td>{{ item.startsOn }}</td>
+        <td>
+          <v-btn
+            size="small"
+            color="primary"
+            variant="tonal"
+            prepend-icon="mdi-arrow-right"
+            :to="
+              homeActionTargetUrl(
+                `/graduates?graduate=${item.graduateId}#rotation-${item.rotationId}`,
+                context
+              )
+            ">
+            Open rotation
+          </v-btn>
+        </td>
+      </tr>
     </template>
-    <v-card-text>
-      <p class="text-medium-emphasis text-body-medium mb-2">
-        Open an induction to review its outstanding checklist tasks.
-      </p>
-    </v-card-text>
-    <v-data-table
-      :headers="inductionHeaders"
-      :items="inductionRows"
-      item-value="id"
-      :items-per-page="10"
-      class="elevation-1">
-      <template #item="{ item }">
-        <tr>
-          <td>{{ item.starterName }}</td>
-          <td>{{ item.plannedEmploymentStartDate ?? "Not set" }}</td>
-          <td>{{ item.plannedInductionStartDate ?? "Not set" }}</td>
-          <td>{{ item.pendingCount }} pending</td>
-          <td>
-            <v-btn
-              size="small"
-              color="primary"
-              variant="tonal"
-              prepend-icon="mdi-arrow-right"
-              :to="`/induction/${item.id}`">
-              Open checklist
-            </v-btn>
-          </td>
-        </tr>
-      </template>
-      <template #no-data><action-items-empty-state /></template>
-    </v-data-table>
-  </v-card>
+  </HomeActionDetailTable>
 
-  <v-card v-else-if="kind === 'schedule'" variant="outlined" class="mb-8">
-    <template #title>
-      <span class="text-wrap">{{ candidateListTitle }}</span>
+  <HomeActionDetailTable
+    v-else-if="action.id === 'induction-work'"
+    :title="`${rows.length} induction${rows.length === 1 ? '' : 's'} with pending tasks`"
+    hint="Open an induction to review its outstanding checklist tasks."
+    :headers="inductionHeaders"
+    :items="inductionRows"
+    item-value="id">
+    <template #item="{ item }">
+      <tr>
+        <td>{{ item.starterName }}</td>
+        <td>{{ item.plannedEmploymentStartDate ?? "Not set" }}</td>
+        <td>{{ item.plannedInductionStartDate ?? "Not set" }}</td>
+        <td>{{ item.pendingCount }} pending</td>
+        <td>
+          <v-btn
+            size="small"
+            color="primary"
+            variant="tonal"
+            prepend-icon="mdi-arrow-right"
+            :to="`/induction/${item.id}`">
+            Open checklist
+          </v-btn>
+        </td>
+      </tr>
     </template>
-    <v-card-text>
-      <p class="text-medium-emphasis text-body-medium mb-2">{{ actionHint }}</p>
-    </v-card-text>
-    <v-data-table
-      :headers="scheduleHeaders"
-      :items="scheduleRows"
-      item-value="applicantId"
-      :items-per-page="10"
-      class="elevation-1">
-      <template #item="{ item }">
-        <tr>
-          <td>{{ fullName(item.firstName, item.lastName) }}</td>
-          <td>{{ item.rarReq ?? "(no req)" }}</td>
-          <td>{{ item.roleName ?? "(no role)" }}</td>
-          <td>{{ item.workflowStateName ?? "(no state)" }}</td>
-          <td>
-            <v-btn
-              size="small"
-              color="primary"
-              variant="tonal"
-              prepend-icon="mdi-arrow-right"
-              :to="homeActionTargetUrl(candidateRowLink(item), context, action.id)">
-              {{ candidateActionLabel }}
-            </v-btn>
-          </td>
-        </tr>
-      </template>
-      <template #no-data>
-        <action-items-empty-state />
-      </template>
-    </v-data-table>
-  </v-card>
+  </HomeActionDetailTable>
 
-  <v-card v-else-if="kind === 'applicant'" variant="outlined" class="mb-8">
-    <template #title>
-      <span class="text-wrap">
-        {{ rows.length }} RAR{{ rows.length === 1 ? "" : "s" }} awaiting your action
-      </span>
+  <HomeActionDetailTable
+    v-else-if="kind === 'schedule'"
+    :title="candidateListTitle"
+    :hint="actionHint"
+    :headers="scheduleHeaders"
+    :items="scheduleRows"
+    item-value="applicantId">
+    <template #item="{ item }">
+      <tr>
+        <td>{{ fullName(item.firstName, item.lastName) }}</td>
+        <td>{{ item.rarReq ?? "(no req)" }}</td>
+        <td>{{ item.roleName ?? "(no role)" }}</td>
+        <td>{{ item.workflowStateName ?? "(no state)" }}</td>
+        <td>
+          <v-btn
+            size="small"
+            color="primary"
+            variant="tonal"
+            prepend-icon="mdi-arrow-right"
+            :to="homeActionTargetUrl(candidateRowLink(item), context, action.id)">
+            {{ candidateActionLabel }}
+          </v-btn>
+        </td>
+      </tr>
     </template>
-    <v-card-text>
-      <p class="text-medium-emphasis text-body-medium mb-2">{{ actionHint }}</p>
-    </v-card-text>
-    <v-data-table
-      :headers="applicantHeaders"
-      :items="applicantRows"
-      item-value="id"
-      :items-per-page="10"
-      class="elevation-1">
-      <template #item="{ item }">
-        <tr>
-          <td>{{ item.rarReq ?? "(no req)" }}</td>
-          <td>{{ item.roleName ?? "(no role)" }}</td>
-          <td>
-            <v-chip size="small" :color="item.statusColor || 'grey'" variant="outlined">
-              {{ item.statusName ?? "(no status)" }}
-            </v-chip>
-          </td>
-          <td>{{ item.applicantCount }}</td>
-          <td>
-            <v-btn
-              size="small"
-              color="primary"
-              variant="tonal"
-              prepend-icon="mdi-arrow-right"
-              :to="homeActionTargetUrl(applicantRowLink(item.id), context, action.id)">
-              {{ applicantActionLabel }}
-            </v-btn>
-          </td>
-        </tr>
-      </template>
-      <template #no-data>
-        <action-items-empty-state />
-      </template>
-    </v-data-table>
-  </v-card>
+  </HomeActionDetailTable>
 
-  <v-card v-else variant="outlined" class="mb-8">
-    <template #title>
-      <span class="text-wrap">{{ rows.length }} awaiting your action</span>
+  <HomeActionDetailTable
+    v-else-if="kind === 'applicant'"
+    :title="`${rows.length} RAR${rows.length === 1 ? '' : 's'} awaiting your action`"
+    :hint="actionHint"
+    :headers="applicantHeaders"
+    :items="applicantRows"
+    item-value="id">
+    <template #item="{ item }">
+      <tr>
+        <td>{{ item.rarReq ?? "(no req)" }}</td>
+        <td>{{ item.roleName ?? "(no role)" }}</td>
+        <td>
+          <v-chip size="small" :color="item.statusColor || 'grey'" variant="outlined">
+            {{ item.statusName ?? "(no status)" }}
+          </v-chip>
+        </td>
+        <td>{{ item.applicantCount }}</td>
+        <td>
+          <v-btn
+            size="small"
+            color="primary"
+            variant="tonal"
+            prepend-icon="mdi-arrow-right"
+            :to="homeActionTargetUrl(applicantRowLink(item.id), context, action.id)">
+            {{ applicantActionLabel }}
+          </v-btn>
+        </td>
+      </tr>
     </template>
-    <v-card-text>
-      <p class="text-medium-emphasis text-body-medium mb-2">{{ actionHint }}</p>
-    </v-card-text>
-    <v-data-table
-      :headers="interviewHeaders"
-      :items="interviewRows"
-      item-value="id"
-      :items-per-page="10"
-      class="elevation-1">
-      <template #item="{ item }">
-        <tr>
-          <td>{{ formatDate(item.scheduledAt) }}</td>
-          <td>{{ item.locationName ?? "-" }} · Room {{ item.roomName }}</td>
-          <td>{{ fullName(item.firstName, item.lastName) }}</td>
-          <td>{{ item.roleName ?? "(no role)" }}</td>
-          <td>
-            <v-chip size="small" color="primary" variant="outlined">
-              {{ formatInterviewType(item.interviewType) }}
-            </v-chip>
-          </td>
-          <td v-if="action.id === 'publish-notes'">
-            <v-chip
-              v-if="action.id === 'publish-notes' && item.mineUnpublished"
-              size="small"
-              color="warning"
-              variant="tonal"
-              class="mr-1">
-              <v-icon size="small" class="mr-1">mdi-sync</v-icon>
-              Notes unpublished
-            </v-chip>
-          </td>
-          <td>
-            <v-btn
-              size="small"
-              color="primary"
-              variant="tonal"
-              prepend-icon="mdi-arrow-right"
-              :to="homeActionTargetUrl(rowLink(item), context, action.id)">
-              {{ interviewActionLabel }}
-            </v-btn>
-          </td>
-        </tr>
-      </template>
-      <template #no-data>
-        <action-items-empty-state />
-      </template>
-    </v-data-table>
-  </v-card>
+  </HomeActionDetailTable>
+
+  <HomeActionDetailTable
+    v-else
+    :title="`${rows.length} awaiting your action`"
+    :hint="actionHint"
+    :headers="interviewHeaders"
+    :items="interviewRows"
+    item-value="id">
+    <template #item="{ item }">
+      <tr>
+        <td>{{ formatDate(item.scheduledAt) }}</td>
+        <td>{{ item.locationName ?? "-" }} · Room {{ item.roomName }}</td>
+        <td>{{ fullName(item.firstName, item.lastName) }}</td>
+        <td>{{ item.roleName ?? "(no role)" }}</td>
+        <td>
+          <v-chip size="small" color="primary" variant="outlined">
+            {{ formatInterviewType(item.interviewType) }}
+          </v-chip>
+        </td>
+        <td v-if="action.id === 'publish-notes'">
+          <v-chip
+            v-if="action.id === 'publish-notes' && item.mineUnpublished"
+            size="small"
+            color="warning"
+            variant="tonal"
+            class="mr-1">
+            <v-icon size="small" class="mr-1">mdi-sync</v-icon>
+            Notes unpublished
+          </v-chip>
+        </td>
+        <td>
+          <v-btn
+            size="small"
+            color="primary"
+            variant="tonal"
+            prepend-icon="mdi-arrow-right"
+            :to="homeActionTargetUrl(rowLink(item), context, action.id)">
+            {{ interviewActionLabel }}
+          </v-btn>
+        </td>
+      </tr>
+    </template>
+  </HomeActionDetailTable>
 </template>
 
 <script setup lang="ts">
 import { computed } from "vue";
+import type { DataTableHeader } from "vuetify";
 import type {
   HomeAction,
   HomeActionInductionItem,
@@ -258,6 +215,7 @@ import {
 import LoadingIndicator from "../common/LoadingIndicator.vue";
 import NoticeMessage from "../common/NoticeMessage.vue";
 import ActionItemsEmptyState from "./ActionItemsEmptyState.vue";
+import HomeActionDetailTable from "./HomeActionDetailTable.vue";
 import { homeActionTargetUrl } from "@/lib/home/homeActionNavigation";
 
 const props = withDefaults(
@@ -278,10 +236,10 @@ const props = withDefaults(
   { items: null, context: "visible" }
 );
 const graduateEnrolments = computed(() => (props.items ?? []) as GraduateEnrolmentItem[]);
-const graduateEnrolmentHeaders = [
+const graduateEnrolmentHeaders: DataTableHeader<GraduateEnrolmentItem>[] = [
   { title: "Graduate", key: "graduateName" },
   { title: "Outstanding work", key: "needs", sortable: false },
-  { title: "Action", key: "action", sortable: false },
+  { title: "Action", key: "action", sortable: false, fixed: "end" },
 ];
 const graduateEnrolmentLabels = {
   "employee-link": "Link to an active employee",
@@ -289,19 +247,20 @@ const graduateEnrolmentLabels = {
   induction: "Enrol into induction",
 } satisfies Record<GraduateEnrolmentItem["needs"][number], string>;
 const graduatePlacements = computed(() => (props.items ?? []) as GraduatePlacementReminder[]);
-const graduatePlacementHeaders = [
+const graduatePlacementHeaders: DataTableHeader<GraduatePlacementReminder>[] = [
   { title: "Graduate", key: "graduateName" },
   { title: "Rotation", key: "title" },
   { title: "Planned start", key: "startsOn" },
-  { title: "Action", key: "action", sortable: false },
+  { title: "Action", key: "action", sortable: false, fixed: "end" },
 ];
 const inductionRows = computed(() => (props.items ?? []) as HomeActionInductionItem[]);
 
-type Column =
-  { title: string; key: string } | { title: string; key: string; sortable: boolean; fixed: "end" };
-
 const actionHint = computed(() => {
   switch (props.action.id) {
+    case graduatePlacementAction.id:
+      return "Open a rotation to assign its placement.";
+    case graduateUpcomingRotationsAction.id:
+      return "Review the placement and planned start date for each upcoming rotation.";
     case "screen-cvs":
       return "Review these CVs and record your screen decision to move them on.";
     case "schedule-interviews":
@@ -330,6 +289,14 @@ const kind = computed<"applicant" | "interview" | "schedule">(() =>
       ? "schedule"
       : "interview"
 );
+
+const rotationListTitle = computed(() => {
+  const count = graduatePlacements.value.length;
+  const rotations = count === 1 ? "rotation" : "rotations";
+  return props.action.id === graduatePlacementAction.id
+    ? `${count} ${rotations} awaiting placement`
+    : `${count} upcoming ${rotations}`;
+});
 
 const candidateListTitle = computed(() =>
   props.action.id === "offer-updates"
@@ -399,7 +366,7 @@ const scheduleRows = computed<HomeActionScheduleItem[]>(() =>
 );
 
 const rows = computed(() => props.items ?? []);
-const inductionHeaders: Column[] = [
+const inductionHeaders: DataTableHeader<HomeActionInductionItem>[] = [
   { title: "Member", key: "starterName" },
   { title: "Employment start date", key: "plannedEmploymentStartDate" },
   { title: "Induction start date", key: "plannedInductionStartDate" },
@@ -407,7 +374,7 @@ const inductionHeaders: Column[] = [
   { title: "Action", key: "action", sortable: false, fixed: "end" },
 ];
 
-const scheduleHeaders: Column[] = [
+const scheduleHeaders: DataTableHeader<HomeActionScheduleItem>[] = [
   { title: "Applicant", key: "firstName" },
   { title: "RAR", key: "rarReq" },
   { title: "Role", key: "roleName" },
@@ -415,7 +382,7 @@ const scheduleHeaders: Column[] = [
   { title: "Action", key: "action", sortable: false, fixed: "end" },
 ];
 
-const applicantHeaders: Column[] = [
+const applicantHeaders: DataTableHeader<HomeActionApplicantItem>[] = [
   { title: "RAR", key: "rarReq" },
   { title: "Role", key: "roleName" },
   { title: "State", key: "statusName" },
@@ -424,14 +391,14 @@ const applicantHeaders: Column[] = [
 ];
 
 // Only publish-notes has status content; omit the empty column for other actions.
-const interviewHeaders = computed<Column[]>(() => [
+const interviewHeaders = computed<DataTableHeader<HomeActionInterviewItem>[]>(() => [
   { title: "Date/Time", key: "scheduledAt" },
   { title: "Location", key: "locationName" },
   { title: "Applicant", key: "name" },
   { title: "Role", key: "roleName" },
   { title: "Type", key: "interviewType" },
   ...(props.action.id === "publish-notes"
-    ? [{ title: "Status", key: "status", sortable: false } as Column]
+    ? [{ title: "Status", key: "status", sortable: false }]
     : []),
   { title: "Action", key: "action", sortable: false, fixed: "end" },
 ]);

@@ -33,7 +33,7 @@ describe("Teams", () => {
     expect(wrapper.get('[aria-label="No role assigned: 1"]').get("strong").text()).toBe("1");
     const activity = wrapper.get('[data-test="team-activity"]');
     expect(activity.text()).toContain("5–9 reviews");
-    expect(activity.text()).toContain("Hidden for small cells");
+    expect(activity.text()).toContain("Hidden for small groups");
     expect(activity.text()).toContain("Hidden for complementary protection");
     expect(wrapper.text()).not.toMatch(/benchmark|fixed current-role cohort|criterion aggregate/i);
     expect(wrapper.findAll('a[href*="reviews"]')).toHaveLength(0);
@@ -87,12 +87,14 @@ describe("Teams", () => {
                 : newer
             ),
     });
+    expect(resolveOld).toBeTypeOf("function");
     await router.push("/capability/teams/8");
     await flushPromises();
     resolveOld?.(response(teamSnapshot));
     await flushPromises();
-    expect(wrapper.text()).toContain("Other team · Team 8");
-    expect(wrapper.text()).not.toContain("Product · Team 7");
+    const report = wrapper.get(".capability-report-summary").text();
+    expect(report).toContain(newer.team.name);
+    expect(report).not.toContain(teamSnapshot.team.name);
     capability.error.value = "Refresh failed";
     await flushPromises();
     expect(wrapper.find('[data-test="team-activity"]').exists()).toBe(false);

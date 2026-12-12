@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { createApp } from "../../../http/app.js";
 import { createRecruitmentPostgresFixture } from "../../../__tests__/fixtures/recruitmentPostgres.js";
 import { createPostgresSnapshotDatabase } from "../../readSnapshot.js";
+import { createGraduateStore } from "../../graduates/store.js";
 import { createApplicantProfileStore } from "../../recruitment/applicantProfiles.js";
 import { createApplicantStore } from "../../recruitment/applicants.js";
 import { createInterviewStore } from "../../recruitment/interviews.js";
@@ -867,5 +868,67 @@ describe.skipIf(!explicit)("operational privacy corrections on actual HTTP/Postg
     ).toEqual({ status: "not_found" });
     expect(await store.remove(c.profile, "privacy-recruiter")).toBe("not_found");
     expect(await snapshot()).toEqual(before);
+  });
+
+  it("offers the graduate employee link only for an unlinked identity within people-management scope", async () => {
+    const db = f.database;
+    const manager = await staff("graduate-manager", {
+      namecode: "link-manager",
+      securityRole: "manager",
+      specialistAssignments: [{ role: "recruiter", scope: "organisation", departmentIds: [] }],
+    });
+    await db.insert(s.employeeOrgScopeGrants).values({ employeeId: manager, orgUnitId: 1 });
+    await staff("graduate-coordinator", { namecode: "link-coordinator", securityRole: "graduate" });
+    const source = await candidate();
+    const [graduate] = await db
+      .insert(s.graduates)
+      .values({
+        programmeOrgUnitId: 1,
+        createdByEmployeeId: manager,
+        sourceApplicationId: source.application,
+      })
+      .returning();
+    const store = createGraduateStore(db);
+    const summary = async (username: string) =>
+      (await store.workspace(username)).graduates.find((row) => row.id === graduate.id);
+
+    expect(await summary("link-manager")).toHaveProperty(
+      "linkableApplicantProfileId",
+      source.profile
+    );
+    expect(await summary("link-coordinator")).not.toHaveProperty("linkableApplicantProfileId");
+
+    await db.insert(s.rarApplicants).values({
+      rarId: await hiddenRar(),
+      applicantProfileId: source.profile,
+      workflowStateId: id.workflow!,
+    });
+    expect(await summary("link-manager")).not.toHaveProperty("linkableApplicantProfileId");
+    expect(await summary("privacy-admin")).toHaveProperty(
+      "linkableApplicantProfileId",
+      source.profile
+    );
+
+    const employee = await staff("graduate-target");
+    const link = () =>
+      agents["privacy-admin"]!.post(`/api/applicant-profiles/${source.profile}/employee`).send({
+        employeeId: employee,
+        requireActiveEmployee: true,
+      });
+    await db.update(s.employees).set({ disabled: true }).where(eq(s.employees.id, employee));
+    await link().expect(404);
+    expect(await summary("privacy-admin")).toMatchObject({
+      employeeId: null,
+      linkableApplicantProfileId: source.profile,
+    });
+    await db.update(s.employees).set({ disabled: false }).where(eq(s.employees.id, employee));
+    await link().expect(200);
+    expect(await summary("privacy-admin")).toMatchObject({ employeeId: employee });
+    expect(await summary("privacy-admin")).not.toHaveProperty("linkableApplicantProfileId");
+    await db.update(s.employees).set({ disabled: true }).where(eq(s.employees.id, employee));
+    await link().expect(404);
+    const inactive = await summary("privacy-admin");
+    expect(inactive?.employeeId).toBeNull();
+    expect(inactive).not.toHaveProperty("linkableApplicantProfileId");
   });
 });

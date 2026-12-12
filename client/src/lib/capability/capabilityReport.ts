@@ -6,6 +6,6 @@ export function protectedCountText(count: ProtectedCount): string {
   return count.reason === "small_cohort"
     ? "Hidden for small teams"
     : count.reason === "small_cell"
-      ? "Hidden for small cells"
+      ? "Hidden for small groups"
       : "Hidden for complementary protection";
 }

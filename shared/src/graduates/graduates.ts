@@ -43,6 +43,7 @@ export type GraduateSummary = {
   inductionCohortName: string | null;
   inductionCohortAssignment: GraduateInductionCohortAssignment;
   employeeId: number | null;
+  linkableApplicantProfileId?: number;
   sourceRarLink?: string | null;
   placementDueRotationId?: number | null;
   sourceApplicationId: number | null;

@@ -213,6 +213,37 @@ describe.skipIf(!url)("dedicated team store on an explicitly owned PostgreSQL sc
       expect(await snapshot()).toEqual(before);
     }
   );
+  it("lists the selected team's active workforce, including employees without app access", async () => {
+    const client = httpActor("UsEr", "user");
+    await f.database.insert(s.disciplines).values({ id: 70, name: "Roster engineering" });
+    await f.database.insert(s.competencies).values({ id: 70, name: "Systems", disciplineId: 70 });
+    await f.database.insert(s.payBands).values({ id: 70, name: "Roster band" });
+    await f.database.insert(s.roles).values({
+      id: 70,
+      name: "Roster systems role",
+      title: "Systems Engineer",
+      competencyId: 70,
+      payBandId: 70,
+    });
+    await f.pool.query('UPDATE employees SET "roleId"=70 WHERE id=2');
+    await f.pool.query('UPDATE employees SET "teamId"=30, "securityRole"=NULL WHERE id=1');
+    await f.pool.query('UPDATE employees SET "teamId"=30, disabled=true WHERE id=3');
+    await f.pool.query(
+      'INSERT INTO employee_team_history ("employeeId","teamId","startedAt","endedAt","createdByEmployeeId") VALUES (4,30,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,1)'
+    );
+    const roster = await client.get("/api/teams/30/members").expect(200);
+    expect(roster.headers["cache-control"]).toBe("no-store");
+    expect(roster.body).toEqual([
+      { id: 1, firstName: "Synthetic", lastName: "manager", title: null },
+      { id: 2, firstName: "Synthetic", lastName: "report", title: "Systems Engineer" },
+    ]);
+    await f.pool.query('UPDATE employees SET "teamId"=40 WHERE id=2');
+    expect((await client.get("/api/teams/30/members").expect(200)).body).toEqual([roster.body[0]]);
+    await client.get("/api/teams/11/members").expect(200, []);
+    await client.get("/api/teams/404/members").expect(404);
+    await f.pool.query("UPDATE employees SET disabled=true WHERE id=5");
+    await client.get("/api/teams/30/members").expect(403);
+  });
   it("persists scoped manager create/edit/delete and administrator all-department writes", async () => {
     const store = createTeamStore(f.database);
     const row = await store.create({ name: " New child ", orgUnitId: 11 }, "MaNaGeR");

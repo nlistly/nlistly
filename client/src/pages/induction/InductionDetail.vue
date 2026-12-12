@@ -1,284 +1,194 @@
 <template>
-  <v-btn to="/induction" variant="tonal" prepend-icon="mdi-arrow-left" class="mb-2">
-    Induction management
-  </v-btn>
-  <PageHeader
-    :title="detail?.starterName ?? 'Induction'"
-    :subtitle="
-      detail ? `${detail.lifecycle} · ${inductionPhaseLabels[detail.activePhase]}` : undefined
-    " />
-
-  <v-alert
-    v-if="error && !dialog && !confirmation && !phaseActionsOpen"
-    type="error"
-    variant="tonal"
-    class="mb-4">
-    {{ error }}
-  </v-alert>
-
-  <v-alert v-else-if="!allowed" type="warning">Induction is unavailable.</v-alert>
-
-  <v-progress-linear v-if="loading" indeterminate />
-
-  <template v-if="detail && allowed">
-    <v-card class="mb-4">
-      <v-card-title>Induction Details</v-card-title>
-      <v-card-text>
-        <v-row density="compact">
-          <v-col cols="12" sm="6">
-            <strong>Employment start date:</strong>
-            {{ display(detail.dates.plannedEmploymentStartDate) }}
-          </v-col>
-          <v-col cols="12" sm="6">
-            <strong>Induction start date:</strong>
-            {{ display(detail.dates.plannedInductionStartDate) }}
-          </v-col>
-          <v-col cols="12" sm="6">
-            <strong>Department:</strong>
-            {{ detail.orgUnit.name }}
-          </v-col>
-          <v-col cols="12" sm="6">
-            <strong>Planned team:</strong>
-            {{ display(detail.team?.name) }}
-          </v-col>
-          <v-col cols="12" sm="6">
-            <strong>Planned role:</strong>
-            {{ display(detail.role?.name) }}
-          </v-col>
-          <v-col cols="12" sm="6">
-            <strong>Discipline:</strong>
-            {{ display(detail.discipline?.name) }}
-          </v-col>
-          <v-col cols="12" sm="6">
-            <strong>Cohort:</strong>
-            {{ display(detail.cohort?.name) }}
-          </v-col>
-          <v-col cols="12" sm="6">
-            <strong>Source:</strong>
-            {{
-              detail.source.kind === "manual"
-                ? "Manual enrolment"
-                : detail.source.rarLink?.trim()
-                  ? detail.source.rarLink
-                  : "Recruitment"
-            }}
-          </v-col>
-        </v-row>
-
-        <div class="d-flex flex-wrap ga-2 mt-3">
-          <template v-if="detail.capabilities.canEditPlanning">
-            <v-btn color="primary" variant="flat" :disabled="blocked" @click="openEdit">Edit</v-btn>
-            <v-btn color="secondary" variant="flat" :disabled="blocked" @click="openCohort">
-              Change cohort
-            </v-btn>
-          </template>
-          <v-btn v-if="recruitmentHref" :to="recruitmentHref" variant="tonal">Open RAR</v-btn>
-          <v-btn
-            v-if="can('manage:people') && detail.source.kind === 'manual'"
-            :to="{ path: '/employees', query: { employeeId: String(detail.source.employeeId) } }"
-            variant="tonal">
-            Manage employee
-          </v-btn>
-          <v-btn
-            v-if="linkProfileId"
-            :disabled="blocked"
-            @click="linkEmployee = true"
-            variant="flat"
-            color="primary">
-            Link to employee
-          </v-btn>
-        </div>
-      </v-card-text>
-    </v-card>
-
-    <ApplicantEmployeeDialog
-      v-if="linkEmployee && linkProfileId"
-      :key="linkProfileId"
-      :profile-id="linkProfileId"
-      @close="linkEmployee = false"
-      @saved="
-        linkEmployee = false;
-        load();
-      " />
-
-    <v-fab
-      :id="phaseActionsId"
-      app
-      extended
-      location="bottom end"
+  <div class="induction-detail mx-auto">
+    <v-btn
+      to="/induction"
+      size="small"
+      variant="text"
       color="primary"
-      prepend-icon="mdi-clipboard-check-outline"
-      text="Manage induction"
-      :disabled="actionBlocked"
-      @click="openPhaseActions" />
+      prepend-icon="mdi-arrow-left"
+      class="mb-2">
+      Induction management
+    </v-btn>
+    <PageHeader v-if="!detail || !allowed" title="Induction" />
 
-    <v-tabs v-model="selectedTab" show-arrows aria-label="Induction data">
-      <v-tab
-        v-for="phase in INDUCTION_PHASES"
-        :key="phase"
-        :id="`${tabsId}-tab-${phase}`"
-        :aria-controls="`${tabsId}-panel-${phase}`"
-        :value="phase">
-        {{ inductionPhaseLabels[phase] }}
-      </v-tab>
-      <v-tab :id="`${tabsId}-tab-notes`" :aria-controls="`${tabsId}-panel-notes`" value="notes">
-        Notes
-      </v-tab>
-      <v-tab
-        :id="`${tabsId}-tab-history`"
-        :aria-controls="`${tabsId}-panel-history`"
-        value="history">
-        History
-      </v-tab>
-    </v-tabs>
+    <v-alert
+      v-if="error && !dialog && !confirmation && !phaseActionsOpen"
+      type="error"
+      variant="tonal"
+      class="mb-4">
+      {{ error }}
+    </v-alert>
 
-    <v-window v-model="selectedTab" :touch="false" class="mt-4">
-      <v-window-item
-        v-for="phase in INDUCTION_PHASES"
-        :key="phase"
-        :id="`${tabsId}-panel-${phase}`"
-        :aria-labelledby="`${tabsId}-tab-${phase}`"
-        :value="phase"
-        role="tabpanel">
-        <v-card class="mb-4">
-          <v-card-title class="text-wrap">
-            {{ inductionPhaseLabels[phase] }} · {{ detail.phaseProgress[phase].pending }} pending
-          </v-card-title>
-          <v-card-text>
-            <p v-if="!groups(phase).length">No assigned items in this phase.</p>
-            <section v-for="group in groups(phase)" :key="group.id" class="mb-4">
-              <h3 class="text-title-medium mb-2">{{ group.name }}</h3>
-              <div
-                v-for="task in group.tasks"
-                :key="task.id"
-                class="d-flex align-center ga-2 py-1 border-b">
-                <v-checkbox-btn
-                  density="compact"
-                  class="flex-grow-0 flex-shrink-0"
-                  :aria-label="`Mark ${task.title} done`"
-                  :model-value="task.state === 'done'"
-                  :indeterminate="task.state === 'not_applicable'"
-                  :disabled="blocked || detail.lifecycle !== 'open' || task.superseded"
-                  @update:model-value="setTaskChecked(task, $event)" />
-                <div class="checklist-copy flex-grow-1">
-                  <strong>{{ task.title }}</strong>
-                  <span v-if="task.description">{{ ` · ${task.description}` }}</span>
-                  <span v-if="task.superseded">{{ " · Superseded" }}</span>
-                  <span v-if="task.state === 'not_applicable'">{{ " · Not applicable" }}</span>
-                  <span v-if="task.reason">{{ ` · Reason: ${task.reason}` }}</span>
-                </div>
-                <v-btn
-                  v-if="detail.lifecycle === 'open' && !task.superseded"
-                  size="small"
-                  variant="text"
-                  class="flex-shrink-0"
-                  :disabled="blocked"
-                  :aria-label="
-                    task.state === 'not_applicable'
-                      ? `Mark ${task.title} pending`
-                      : `Mark ${task.title} not applicable`
-                  "
-                  @click="
-                    task.state === 'not_applicable' ? setTask(task, 'pending') : waiveTask(task)
-                  ">
-                  {{ task.state === "not_applicable" ? "Mark pending" : "Not applicable" }}
-                </v-btn>
-              </div>
-            </section>
-          </v-card-text>
-        </v-card>
-      </v-window-item>
+    <v-alert v-else-if="!allowed" type="warning">Induction is unavailable.</v-alert>
 
-      <v-window-item
-        :id="`${tabsId}-panel-notes`"
-        :aria-labelledby="`${tabsId}-tab-notes`"
-        value="notes"
-        role="tabpanel">
-        <v-card class="mb-4">
-          <v-card-text>
-            <p v-if="!detail.notes.length" class="mb-3">No notes yet.</p>
-            <v-card
-              v-for="note in detail.notes"
-              :key="note.id"
-              class="mb-2 pa-2"
-              variant="outlined">
-              <p class="text-body-small my-0">
-                {{ note.author.name }} · {{ timestamp(note.createdAt) }}
-                <span v-if="note.editedAt">· Edited {{ timestamp(note.editedAt) }}</span>
-              </p>
-              <p class="text-break" style="white-space: pre-wrap">{{ note.body }}</p>
-              <v-btn
-                v-if="note.canEdit"
-                variant="tonal"
-                size="small"
-                :disabled="blocked"
-                @click="openNote(note)">
-                Edit note
-              </v-btn>
-              <v-btn
-                v-if="note.canDelete"
-                variant="tonal"
-                size="small"
-                color="error"
-                class="ml-2"
-                :disabled="blocked"
-                @click="
-                  !blocked &&
-                  ask({
-                    title: 'Delete note',
-                    message: 'The note will no longer appear here. The change remains in history.',
-                    path: `/notes/${note.id}`,
-                    method: 'DELETE',
-                    body: { expectedEditedAt: note.editedAt },
-                  })
-                ">
-                Delete note
-              </v-btn>
-            </v-card>
-            <template v-if="detail.capabilities.canAddNote">
-              <v-divider color="primary" class="border-opacity-100 my-2" />
-              <v-textarea
-                v-model="newNote"
-                label="New note"
-                :maxlength="INDUCTION_NOTE_MAX_LENGTH"
-                counter
-                auto-grow
-                :disabled="blocked" />
-              <v-btn
-                color="primary"
-                :loading="busy && !dialog && !confirmation"
-                :disabled="blocked || !newNote.trim()"
-                @click="
-                  !blocked &&
-                  send('/notes', 'POST', { body: newNote.trim() }, () => {
-                    newNote = '';
-                  })
-                ">
-                Add note
-              </v-btn>
-            </template>
-          </v-card-text>
-        </v-card>
-      </v-window-item>
+    <v-progress-linear v-if="loading" indeterminate />
 
-      <v-window-item
-        :id="`${tabsId}-panel-history`"
-        :aria-labelledby="`${tabsId}-tab-history`"
-        value="history"
-        role="tabpanel">
-        <v-card class="mb-4">
-          <v-card-text>
-            <p v-if="!detail.history.length">No events recorded.</p>
-            <ul v-else class="pl-5">
-              <li v-for="entry in detail.history" :key="entry.id" class="mb-2">
-                {{ entry.summary }} · {{ entry.actor.name }} · {{ timestamp(entry.createdAt) }}
-              </li>
-            </ul>
-          </v-card-text>
-        </v-card>
-      </v-window-item>
-    </v-window>
-  </template>
+    <template v-if="detail && allowed">
+      <InductionStarterDetails
+        :key="contextKey ?? undefined"
+        :detail="detail"
+        :blocked="blocked"
+        :recruitment-href="recruitmentHref"
+        :link-profile-id="linkProfileId"
+        :can-manage-people="can('manage:people')"
+        @edit="openEdit"
+        @change-cohort="openCohort"
+        @link-employee="linkEmployee = true" />
+
+      <ApplicantEmployeeDialog
+        v-if="linkEmployee && linkProfileId"
+        :key="linkProfileId"
+        :profile-id="linkProfileId"
+        @close="linkEmployee = false"
+        @saved="
+          linkEmployee = false;
+          load();
+        " />
+
+      <v-fab
+        :id="phaseActionsId"
+        app
+        layout
+        extended
+        location="bottom end"
+        color="primary"
+        prepend-icon="mdi-clipboard-check-outline"
+        text="Manage induction"
+        :disabled="actionBlocked"
+        @click="openPhaseActions" />
+
+      <v-row density="compact" align="start">
+        <v-col cols="12" md="3">
+          <InductionPhaseNavigation
+            v-model="selectedTab"
+            :tabs-id="tabsId"
+            :active-phase="detail.activePhase"
+            :progress="detail.phaseProgress" />
+        </v-col>
+        <v-col cols="12" md="9">
+          <v-window v-model="selectedTab" :touch="false">
+            <v-window-item
+              v-for="phase in INDUCTION_PHASES"
+              :key="phase"
+              :id="`${tabsId}-panel-${phase}`"
+              :aria-labelledby="`${tabsId}-tab-${phase}`"
+              :value="phase"
+              role="tabpanel"
+              tabindex="0">
+              <InductionPhaseChecklist
+                :phase="phase"
+                :tasks="detail.tasksByPhase[phase]"
+                :pending="detail.phaseProgress[phase].pending"
+                :open="detail.lifecycle === 'open'"
+                :blocked="blocked"
+                @check="setTaskChecked"
+                @restore="setTask($event, 'pending')"
+                @waive="waiveTask" />
+            </v-window-item>
+
+            <v-window-item
+              :id="`${tabsId}-panel-notes`"
+              :aria-labelledby="`${tabsId}-tab-notes`"
+              value="notes"
+              role="tabpanel"
+              tabindex="0">
+              <v-card variant="flat" border rounded="lg">
+                <v-card-title tag="h2" class="text-title-large font-weight-bold">
+                  Notes
+                </v-card-title>
+                <v-card-text>
+                  <p v-if="!detail.notes.length" class="mb-3">No notes yet.</p>
+                  <v-card
+                    v-for="note in detail.notes"
+                    :key="note.id"
+                    class="mb-2 pa-2"
+                    variant="outlined">
+                    <p class="text-body-small my-0">
+                      {{ note.author.name }} · {{ timestamp(note.createdAt) }}
+                      <span v-if="note.editedAt">· Edited {{ timestamp(note.editedAt) }}</span>
+                    </p>
+                    <p class="text-break" style="white-space: pre-wrap">{{ note.body }}</p>
+                    <v-btn
+                      v-if="note.canEdit"
+                      variant="tonal"
+                      size="small"
+                      :disabled="blocked"
+                      @click="openNote(note)">
+                      Edit note
+                    </v-btn>
+                    <v-btn
+                      v-if="note.canDelete"
+                      variant="tonal"
+                      size="small"
+                      color="error"
+                      class="ml-2"
+                      :disabled="blocked"
+                      @click="
+                        !blocked &&
+                        ask({
+                          title: 'Delete note',
+                          message:
+                            'The note will no longer appear here. The change remains in history.',
+                          path: `/notes/${note.id}`,
+                          method: 'DELETE',
+                          body: { expectedEditedAt: note.editedAt },
+                        })
+                      ">
+                      Delete note
+                    </v-btn>
+                  </v-card>
+                  <template v-if="detail.capabilities.canAddNote">
+                    <v-divider color="primary" class="border-opacity-100 my-2" />
+                    <v-textarea
+                      v-model="newNote"
+                      label="New note"
+                      :maxlength="INDUCTION_NOTE_MAX_LENGTH"
+                      counter
+                      auto-grow
+                      :disabled="blocked" />
+                    <v-btn
+                      color="primary"
+                      :loading="busy && !dialog && !confirmation"
+                      :disabled="blocked || !newNote.trim()"
+                      @click="
+                        !blocked &&
+                        send('/notes', 'POST', { body: newNote.trim() }, () => {
+                          newNote = '';
+                        })
+                      ">
+                      Add note
+                    </v-btn>
+                  </template>
+                </v-card-text>
+              </v-card>
+            </v-window-item>
+
+            <v-window-item
+              :id="`${tabsId}-panel-history`"
+              :aria-labelledby="`${tabsId}-tab-history`"
+              value="history"
+              role="tabpanel"
+              tabindex="0">
+              <v-card variant="flat" border rounded="lg">
+                <v-card-title tag="h2" class="text-title-large font-weight-bold">
+                  History
+                </v-card-title>
+                <v-card-text>
+                  <p v-if="!detail.history.length">No events recorded.</p>
+                  <ul v-else class="pl-5">
+                    <li v-for="entry in detail.history" :key="entry.id" class="mb-2">
+                      {{ entry.summary }} · {{ entry.actor.name }} ·
+                      {{ timestamp(entry.createdAt) }}
+                    </li>
+                  </ul>
+                </v-card-text>
+              </v-card>
+            </v-window-item>
+          </v-window>
+        </v-col>
+      </v-row>
+    </template>
+  </div>
 
   <v-dialog
     v-if="detail && allowed"
@@ -294,7 +204,7 @@
       }
     ">
     <v-card>
-      <v-card-title :id="phaseActionsTitleId">Mange induction</v-card-title>
+      <v-card-title :id="phaseActionsTitleId">Manage induction</v-card-title>
       <v-card-text>
         <v-alert v-if="error" type="error" variant="tonal" class="mb-4">{{ error }}</v-alert>
         <p>Active phase: {{ inductionPhaseLabels[detail.activePhase] }}.</p>
@@ -522,6 +432,9 @@ import {
 } from "@nlistly/shared";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import PageHeader from "@/components/common/PageHeader.vue";
+import InductionStarterDetails from "@/components/induction/InductionStarterDetails.vue";
+import InductionPhaseNavigation from "@/components/induction/InductionPhaseNavigation.vue";
+import InductionPhaseChecklist from "@/components/induction/InductionPhaseChecklist.vue";
 import { useCurrentUser } from "@/composables/platform/useCurrentUser";
 import { inductionQuery, useInductionSession } from "./useInductionSession";
 
@@ -698,19 +611,6 @@ function display(value?: string | null) {
 }
 function timestamp(value: string) {
   return new Date(value).toLocaleString();
-}
-function groups(phase: InductionPhase) {
-  const grouped = new Map<
-    string,
-    { id: string; name: string; sort: number; tasks: InductionTask[] }
-  >();
-  for (const task of detail.value?.tasksByPhase[phase] ?? []) {
-    const id = `${task.categoryId}:${task.categoryVersion}`;
-    if (!grouped.has(id))
-      grouped.set(id, { id, name: task.categoryName, sort: task.categorySortOrder, tasks: [] });
-    grouped.get(id)!.tasks.push(task);
-  }
-  return [...grouped.values()].sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
 }
 function revision(body: object = {}) {
   return { expectedRevision: detail.value?.revision, ...body };
@@ -969,8 +869,7 @@ function submitDialog() {
 </script>
 
 <style scoped>
-.checklist-copy {
-  min-width: 0;
-  overflow-wrap: anywhere;
+.induction-detail {
+  max-width: 72rem;
 }
 </style>

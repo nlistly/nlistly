@@ -23,6 +23,9 @@ it.each(["user", "recruiter", "manager", "admin"] as SecurityRole[])(
       canManage: false,
     };
     const list = vi.fn<TeamStore["list"]>(async () => ({ teams: [row], departments: [] }));
+    const members = vi.fn<TeamStore["members"]>(async () => [
+      { id: 5, firstName: "Maya", lastName: "Ellis", title: "Engineer" },
+    ]);
     const create = vi.fn<TeamStore["create"]>(async () => ({ ...row, canManage: true }));
     const update = vi.fn<TeamStore["update"]>(async () => ({ ...row, canManage: true }));
     const remove = vi.fn<TeamStore["remove"]>(async () => true);
@@ -38,9 +41,10 @@ it.each(["user", "recruiter", "manager", "admin"] as SecurityRole[])(
         }),
       } as unknown as EmployeeStore,
       organisationStore: delegatedSdgScopeFixture(4),
-      teamStore: { list, create, update, remove },
+      teamStore: { list, members, create, update, remove },
     });
     await request(app).get("/api/teams").expect(401);
+    await request(app).get("/api/teams/2/members").expect(401);
     const agent = request.agent(app);
     await agent
       .post("/api/auth/login")
@@ -49,6 +53,10 @@ it.each(["user", "recruiter", "manager", "admin"] as SecurityRole[])(
     const response = await agent.get("/api/teams").expect(200);
     expect(response.body).toEqual({ teams: [row], departments: [] });
     expect(list).toHaveBeenCalledWith("fixture");
+    await agent
+      .get("/api/teams/2/members")
+      .expect(200, [{ id: 5, firstName: "Maya", lastName: "Ellis", title: "Engineer" }]);
+    expect(members).toHaveBeenCalledExactlyOnceWith(2, "fixture");
     const canWrite = role === "manager" || role === "admin";
     await agent
       .post("/api/teams")

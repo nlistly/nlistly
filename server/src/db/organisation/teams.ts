@@ -3,6 +3,7 @@ import {
   hasPermission,
   type OrgScopeSnapshot,
   type SecurityRole,
+  type TeamDirectoryMember,
   type TeamManagementData,
   type TeamManagementInput,
   type TeamManagementRow,
@@ -15,7 +16,7 @@ import {
   operationalTransaction,
   withOperationalScope,
 } from "../scope/operationalScope.js";
-import { auditEvents, employees, employeeTeamHistory, orgUnits, teams } from "../schema.js";
+import { auditEvents, employees, employeeTeamHistory, orgUnits, roles, teams } from "../schema.js";
 
 function invalidTeamInput(): never {
   throw new CapabilityError(
@@ -220,6 +221,40 @@ export function createTeamStore(database: typeof db = db) {
           );
         throw error;
       });
+    },
+    async members(id: number, username: string): Promise<TeamDirectoryMember[]> {
+      teamId(id);
+      return database.transaction(
+        async (tx) => {
+          const [actor] = await tx
+            .select({ namecode: employees.namecode, role: employees.securityRole })
+            .from(employees)
+            .where(and(eq(employees.namecode, username), eq(employees.disabled, false)));
+          const role = actor?.role as SecurityRole | null | undefined;
+          // The namecode index also folds accents. Session identities match case only.
+          if (
+            !username ||
+            actor?.namecode?.toLowerCase() !== username.toLowerCase() ||
+            !hasPermission(role, "view:teams") ||
+            !hasPermission(role, "view:org")
+          )
+            throw new CapabilityError(403, "team_access_denied", "Team directory access required");
+          const [team] = await tx.select({ id: teams.id }).from(teams).where(eq(teams.id, id));
+          if (!team) throw new CapabilityError(404, "not_found", "Team not found");
+          return tx
+            .select({
+              id: employees.id,
+              firstName: employees.firstName,
+              lastName: employees.lastName,
+              title: roles.title,
+            })
+            .from(employees)
+            .leftJoin(roles, eq(employees.roleId, roles.id))
+            .where(and(eq(employees.teamId, id), eq(employees.disabled, false)))
+            .orderBy(asc(employees.lastName), asc(employees.firstName), asc(employees.id));
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" }
+      );
     },
     async list(username: string): Promise<TeamManagementData> {
       return database.transaction(

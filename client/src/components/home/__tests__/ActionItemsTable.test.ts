@@ -560,9 +560,9 @@ describe("ActionItemsTable - final-assessments branch", () => {
 });
 
 it.each([
-  ["graduate-rotation-placement", "Graduate rotations to assign", "Open rotation"],
-  ["graduate-upcoming-rotations", "Upcoming graduate rotations", "Open rotation"],
-])("links %s to its graduate and exact rotation", (id, label, linkLabel) => {
+  ["graduate-rotation-placement", "Graduate rotations to assign", "1 rotation awaiting placement"],
+  ["graduate-upcoming-rotations", "Upcoming graduate rotations", "1 upcoming rotation"],
+])("summarises %s and links to its graduate and exact rotation", (id, label, countTitle) => {
   const wrapper = mount(ActionItemsTable, {
     props: {
       action: {
@@ -591,7 +591,8 @@ it.each([
   expect(row.text()).toContain("Ari Graduate");
   expect(row.text()).toContain("Systems");
   expect(row.text()).toContain("2027-01-25");
-  expect(row.get("a").text()).toBe(linkLabel);
+  expect(wrapper.text()).toContain(countTitle);
+  expect(row.get("a").text()).toBe("Open rotation");
   expect(row.get("a").attributes("href")).toBe("/graduates?graduate=73&context=mine#rotation-101");
 });
 
@@ -613,6 +614,7 @@ it("shows the remaining enrolment tasks and links to the graduate record", () =>
   });
   const row = wrapper.get("tbody tr");
   expect(row.text()).toContain("Ari Graduate");
+  expect(wrapper.text()).toContain("1 graduate to enrol");
   expect(row.text()).toContain("Assign programme");
   expect(row.text()).toContain("Enrol into induction");
   expect(row.get("a").attributes("href")).toBe("/graduates?graduate=73");

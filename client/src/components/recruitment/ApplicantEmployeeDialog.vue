@@ -1,10 +1,17 @@
 <template>
-  <v-dialog v-if="can('manage:people')" v-model="showEmployee" :persistent="saving" max-width="720">
+  <v-dialog
+    v-if="can('manage:people')"
+    v-model="showEmployee"
+    :persistent="saving"
+    aria-labelledby="employee-link-title"
+    max-width="720">
     <v-card>
-      <v-card-title>Create or link employee</v-card-title>
+      <v-card-title id="employee-link-title">
+        {{ linkOnly ? "Link employee" : "Create or link employee" }}
+      </v-card-title>
       <v-card-text>
         <notice-message v-if="employeeError" type="error">{{ employeeError }}</notice-message>
-        <p class="text-body-medium mb-4">
+        <p v-if="!linkOnly" class="text-body-medium mb-4">
           This explicit action preserves all applicant applications and workflow history. It does
           not grant app access or change application status.
         </p>
@@ -12,8 +19,18 @@
         <v-btn v-else-if="!linkingApplicantId" variant="text" @click="showEmployee = false">
           Close
         </v-btn>
+        <div v-else-if="employeeLinkWritten">
+          <v-btn color="primary" :loading="saving" @click="saveEmployeeLink">Check link</v-btn>
+          <v-btn class="ml-2" variant="text" :disabled="saving" @click="showEmployee = false">
+            Close
+          </v-btn>
+        </div>
         <v-form v-else data-test="employee-form" @submit.prevent="requestEmployeeLink">
+          <p v-if="linkOnly" class="text-body-medium mb-4">
+            Select the active employee record for {{ applicantName }}.
+          </p>
           <v-select
+            v-else
             v-model="employeeMode"
             :items="employeeModes"
             label="Employee action"
@@ -91,11 +108,17 @@
               </p>
             </v-col>
           </v-row>
-          <p v-if="employeeMode === 'link'" class="text-body-small text-medium-emphasis mb-4">
+          <p
+            v-if="employeeMode === 'link' && !linkOnly"
+            class="text-body-small text-medium-emphasis mb-4">
             Select the correct employee by their ID. Linking does not edit their employee record;
             names are not used to merge identities.
           </p>
-          <v-btn type="submit" color="secondary" :loading="saving">
+          <v-btn
+            type="submit"
+            color="secondary"
+            :loading="saving"
+            :disabled="linkOnly && (existingEmployeeId === null || !!employeeOptionsError)">
             {{ employeeMode === "link" ? "Link employee" : "Create employee" }}
           </v-btn>
           <v-btn class="ml-2" variant="text" :disabled="saving" @click="showEmployee = false">
@@ -108,7 +131,7 @@
 
   <confirm-dialog
     v-model="showEmployeeConfirm"
-    title="Create or link this employee?"
+    :title="linkOnly ? 'Link this employee?' : 'Create or link this employee?'"
     :message="employeeConfirmMessage"
     confirm-label="Confirm"
     :loading="saving"
@@ -132,8 +155,15 @@ import NoticeMessage from "@/components/common/NoticeMessage.vue";
 import LoadingIndicator from "@/components/common/LoadingIndicator.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 
-const props = defineProps<{ profileId: number; profile?: ApplicantProfileDetail }>();
-const emit = defineEmits<{ close: []; saved: [profile: ApplicantProfileDetail] }>();
+const props = defineProps<{
+  profileId: number;
+  profile?: ApplicantProfileDetail;
+  linkOnly?: boolean;
+}>();
+const emit = defineEmits<{
+  close: [linkWritten: boolean];
+  saved: [profile: ApplicantProfileDetail];
+}>();
 const { can } = useCurrentUser();
 const saving = ref(false);
 const errorMessage = (error: unknown, fallback: string) =>
@@ -146,7 +176,8 @@ async function read<T>(url: string, init?: RequestInit): Promise<T> {
 }
 const showEmployee = ref(true);
 const showEmployeeConfirm = ref(false);
-const employeeMode = ref<"create" | "link">("create");
+const employeeLinkWritten = ref(false);
+const employeeMode = ref<"create" | "link">(props.linkOnly ? "link" : "create");
 const employeeModes = [
   { title: "Create new employee", value: "create" },
   { title: "Link existing employee", value: "link" },
@@ -158,7 +189,7 @@ let employeeOptionsSequence = 0;
 watch(showEmployee, (isOpen) => {
   if (!isOpen) {
     ++employeeOptionsSequence;
-    emit("close");
+    emit("close", employeeLinkWritten.value);
   }
 });
 const employeeOptions = ref<EmployeeOptions>({
@@ -189,6 +220,9 @@ const employeeForm = ref<EmployeeInput>({
   roleId: null,
   locationId: null,
 });
+const applicantName = computed(() =>
+  `${employeeForm.value.firstName} ${employeeForm.value.lastName}`.trim()
+);
 const employeeChoices = computed(() =>
   existingEmployees.value.map((employee) => ({
     id: employee.id,
@@ -216,15 +250,17 @@ async function startEmployeeLink() {
     linkingApplicantId.value = profile.id;
     employeeForm.value.firstName = profile.firstName;
     employeeForm.value.lastName = profile.lastName;
-    const [options, employees, organisation] = await Promise.all([
-      read<EmployeeOptions>("/api/employee-options"),
+    const [employees, options, organisation] = await Promise.all([
       read<Employee[]>("/api/employees"),
-      read<OrganisationOptions>("/api/organisation/options"),
+      props.linkOnly ? undefined : read<EmployeeOptions>("/api/employee-options"),
+      props.linkOnly ? undefined : read<OrganisationOptions>("/api/organisation/options"),
     ]);
     if (sequence !== employeeOptionsSequence || !showEmployee.value) return;
-    employeeOptions.value = options;
-    existingEmployees.value = employees;
-    employeeOrgUnits.value = organisation.units;
+    existingEmployees.value = props.linkOnly
+      ? employees.filter((employee) => employee.disabled === false)
+      : employees;
+    if (options) employeeOptions.value = options;
+    if (organisation) employeeOrgUnits.value = organisation.units;
   } catch (error) {
     if (sequence === employeeOptionsSequence && showEmployee.value) {
       employeeOptionsError.value = errorMessage(error, "Unable to load employee options.");
@@ -244,8 +280,14 @@ function requestEmployeeLink() {
       employeeError.value = "Select an existing employee.";
       return;
     }
-    pendingEmployeeLink.value = { employeeId: employee.id };
-    employeeConfirmMessage.value = `Link to ${employee.firstName} ${employee.lastName} (#${employee.id}) without changing their employee record? Applicant history and app access remain unchanged.`;
+    pendingEmployeeLink.value = {
+      employeeId: employee.id,
+      ...(props.linkOnly ? { requireActiveEmployee: true as const } : {}),
+    };
+    const target = `${employee.firstName} ${employee.lastName} (#${employee.id})`;
+    employeeConfirmMessage.value = props.linkOnly
+      ? `Link ${applicantName.value} to ${target}?`
+      : `Link to ${target} without changing their employee record? Applicant history and app access remain unchanged.`;
   } else {
     const input = employeeForm.value;
     if (!input.firstName.trim() || !input.lastName.trim()) {
@@ -281,27 +323,41 @@ function requestEmployeeLink() {
 }
 async function saveEmployeeLink() {
   const id = linkingApplicantId.value;
-  if (!can("manage:people") || !pendingEmployeeLink.value || id === null || saving.value) return;
+  const input = pendingEmployeeLink.value;
+  if (!can("manage:people") || !input || id === null || saving.value) return;
+  const sequence = employeeOptionsSequence;
   saving.value = true;
   employeeError.value = "";
   try {
-    await read<ApplicantProfile>(`/api/applicant-profiles/${id}/employee`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(pendingEmployeeLink.value),
-    });
-    pendingEmployeeLink.value = null;
+    if (!employeeLinkWritten.value) {
+      await read<ApplicantProfile>(`/api/applicant-profiles/${id}/employee`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      if (sequence !== employeeOptionsSequence) return;
+      employeeLinkWritten.value = true;
+    }
     // Read the exact identity back before presenting the persisted link as successful.
     const updated = await read<ApplicantProfileDetail>(`/api/applicant-profiles/${id}`);
-    if (updated.employeeId === null)
-      throw new Error(
-        "The employee link could not be verified. Reload the applicant before retrying."
-      );
+    if (sequence !== employeeOptionsSequence) return;
+    if (
+      updated.id !== id ||
+      updated.employeeId === null ||
+      (input.employeeId !== undefined && updated.employeeId !== input.employeeId)
+    )
+      throw new Error("The applicant record does not show the expected employee link.");
     emit("saved", updated);
     showEmployeeConfirm.value = false;
     showEmployee.value = false;
   } catch (error) {
-    employeeError.value = errorMessage(error, "Unable to create or link employee.");
+    if (sequence !== employeeOptionsSequence) return;
+    if (employeeLinkWritten.value) {
+      showEmployeeConfirm.value = false;
+      employeeError.value = `The employee link was saved. ${errorMessage(error, "Unable to verify the link.")}`;
+    } else {
+      employeeError.value = errorMessage(error, "Unable to create or link employee.");
+    }
   } finally {
     saving.value = false;
   }

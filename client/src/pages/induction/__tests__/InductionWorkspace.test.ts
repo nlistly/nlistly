@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { defineComponent, h, resolveComponent } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { components, createVuetify } from "vuetify/dist/vuetify.js";
-import type { InductionManualEmployeeOption } from "@nlistly/shared";
+import type { InductionManualEmployeeOption, InductionSummary } from "@nlistly/shared";
 import {
   adoptSession,
   clearSession,
@@ -28,6 +28,31 @@ const cohort = {
   scopedMemberCount: 0,
   revision: 1,
 };
+const progress = { pending: 0, done: 0, notApplicable: 0 };
+const starter: InductionSummary = {
+  id: 11,
+  revision: 3,
+  starterName: "New starter",
+  lifecycle: "open",
+  cohort: null,
+  source: { kind: "manual", employeeId: employee.id },
+  dates: {
+    plannedEmploymentStartDate: null,
+    plannedInductionStartDate: null,
+    inductionDateSource: "unset",
+  },
+  orgUnit: department,
+  role: null,
+  discipline: null,
+  team: null,
+  activePhase: "pre-induction",
+  progress,
+  phaseProgress: {
+    "pre-induction": progress,
+    "in-induction": progress,
+    "post-induction": progress,
+  },
+};
 const slots = { template: "<div><slot /></div>" };
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
 afterEach(() => {
@@ -50,6 +75,7 @@ const adminCohorts = "/api/admin/induction/cohorts";
 const empty = { items: [], total: 0 };
 const starterList = "/api/induction?offset=0&limit=20";
 const activeDialog = '.v-overlay--active[role="dialog"]';
+const memberRegion = '[aria-label^="Members of "]';
 function deferredResponse() {
   let resolve!: (value: Response) => void;
   const promise = new Promise<Response>((done) => (resolve = done));
@@ -71,17 +97,22 @@ async function mountCohorts(
       disconnect() {}
     }
   );
-  vi.stubGlobal("matchMedia", (media: string) => ({
-    matches: false,
-    media,
-    addEventListener() {},
-    removeEventListener() {},
-  }));
+  vi.stubGlobal("innerWidth", 1440);
+  vi.stubGlobal("matchMedia", (media: string) => {
+    const minWidth = media.match(/^\(min-width:\s*(\d+)px\)$/);
+    return {
+      matches: !!minWidth && window.innerWidth >= Number(minWidth[1]),
+      media,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+  });
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: "/induction", component: InductionWorkspace },
       { path: "/induction/:id", component: slots },
+      { path: "/rar/:rarId", component: slots },
     ],
   });
   await router.push("/induction");
@@ -98,6 +129,7 @@ async function mountCohorts(
     }
   );
   const dialog = () => new DOMWrapper(document.body).get(activeDialog);
+  const expanded = () => wrapper.get(memberRegion);
   const button = (label: string, within = wrapper as Pick<typeof wrapper, "findAll">) => {
     const match = within.findAll<HTMLButtonElement>("button").find((node) => node.text() === label);
     expect(match, `button ${label}`).toBeDefined();
@@ -116,12 +148,95 @@ async function mountCohorts(
   await flushPromises();
   await tab("Induction Cohorts").trigger("click");
   await flushPromises();
-  return { wrapper, dialog, button, field, tab };
+  return { wrapper, dialog, expanded, button, field, tab };
 }
 
-it("confirms deletion from the selected empty cohort editor and clears its members pane", async () => {
+it("expands one cohort inline, ignores superseded member reads and resets member pagination on reopen", async () => {
+  const second = { ...cohort, id: 12, name: "Second cohort" };
+  const oldMembers = deferredResponse();
+  const members = Array.from({ length: 21 }, (_, index) => ({
+    ...starter,
+    id: index + 1,
+    starterName: `Starter ${index + 1}`,
+    cohort: second,
+  }));
+  const membersPath = `/api/induction/cohorts/${second.id}/members`;
+  const fetcher = vi.fn(async (path: string) => {
+    if (path === scopedList) return response({ items: [cohort, second], total: 2 });
+    if (path === `/api/induction/cohorts/${cohort.id}/members?offset=0&limit=20`)
+      return oldMembers.promise;
+    if (path === `${membersPath}?offset=0&limit=20`)
+      return response({ items: members.slice(0, 20), total: members.length });
+    if (path === `${membersPath}?offset=20&limit=20`)
+      return response({ items: members.slice(20), total: members.length });
+    return response(empty);
+  });
+  const { wrapper, expanded, button } = await mountCohorts(fetcher);
+  try {
+    const firstButton = button(cohort.name);
+    const secondButton = button(second.name);
+    expect(firstButton.attributes("aria-expanded")).toBe("false");
+    expect(secondButton.attributes("aria-expanded")).toBe("false");
+    expect(wrapper.find(memberRegion).exists()).toBe(false);
+    expect(fetcher.mock.calls.map(([path]) => path)).toEqual([starterList, scopedList]);
+
+    const firstRow = firstButton.element.closest("tr")!;
+    await new DOMWrapper(firstRow.cells[1]!).trigger("click");
+    await flushPromises();
+    expect(firstButton.attributes("aria-expanded")).toBe("true");
+    expect(firstRow.nextElementSibling).toBe(expanded().element.closest("tr"));
+
+    await secondButton.trigger("click");
+    await flushPromises();
+    expect(firstButton.attributes("aria-expanded")).toBe("false");
+    expect(secondButton.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.findAll(memberRegion)).toHaveLength(1);
+    const secondRow = secondButton.element.closest("tr")!;
+    const detailRow = expanded().element.closest("tr")!;
+    expect(secondRow.nextElementSibling).toBe(detailRow);
+    expect(detailRow.cells[0]!.colSpan).toBe(secondRow.cells.length);
+    expect(expanded().attributes("aria-label")).toBe(`Members of ${second.name}`);
+    const memberColumns = expanded()
+      .findAll("th")
+      .map((header) => header.text());
+    expect(memberColumns).toContain("Name");
+    expect(memberColumns).not.toContain("Cohort");
+    expect(document.getElementById(secondButton.attributes("aria-controls")!)).toBe(
+      expanded().element
+    );
+    expect(document.querySelector(activeDialog)).toBeNull();
+    oldMembers.resolve(response({ error: "Old cohort reader failed" }, 403));
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("no longer available");
+    expect(expanded().get('a[href="/induction/1"]').text()).toBe("Starter 1");
+    await expanded().get('button[aria-label="Next page"]').trigger("click");
+    await flushPromises();
+    expect(expanded().get('a[href="/induction/21"]').text()).toBe("Starter 21");
+    expect(expanded().find('a[href="/induction/1"]').exists()).toBe(false);
+
+    await secondButton.trigger("click");
+    await flushPromises();
+    expect(secondButton.attributes("aria-expanded")).toBe("false");
+    expect(wrapper.find(memberRegion).exists()).toBe(false);
+    await secondButton.trigger("click");
+    await flushPromises();
+    expect(expanded().get('a[href="/induction/1"]').text()).toBe("Starter 1");
+    expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
+      starterList,
+      scopedList,
+      `/api/induction/cohorts/${cohort.id}/members?offset=0&limit=20`,
+      `${membersPath}?offset=0&limit=20`,
+      `${membersPath}?offset=20&limit=20`,
+      `${membersPath}?offset=0&limit=20`,
+    ]);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it("returns focus after editing and removes the expanded row on confirmed deletion", async () => {
   let deleted = false;
-  const { wrapper, dialog, button } = await mountCohorts(async (path, options) => {
+  const { wrapper, dialog, expanded, button } = await mountCohorts(async (path, options) => {
     if (path === scopedList && !deleted) return response({ items: [cohort], total: 1 });
     if (path === `${adminCohorts}/${cohort.id}` && options?.method === "DELETE") {
       expect(JSON.parse(String(options.body))).toEqual({ expectedRevision: cohort.revision });
@@ -136,7 +251,15 @@ it("confirms deletion from the selected empty cohort editor and clears its membe
       .find((row) => row.find("td").text() === cohort.name)!
       .trigger("click");
     await flushPromises();
-    await button("Edit cohort").trigger("click");
+    const edit = button("Edit cohort", expanded());
+    edit.element.focus();
+    await edit.trigger("click");
+    const cancel = button("Cancel", dialog());
+    cancel.element.focus();
+    expect(document.activeElement).toBe(cancel.element);
+    await cancel.trigger("click");
+    await vi.waitFor(() => expect(document.activeElement).toBe(edit.element));
+    await edit.trigger("click");
     await button("Delete cohort", dialog()).trigger("click");
     expect(deleted).toBe(false);
     expect(dialog().text()).toContain(cohort.name);
@@ -144,22 +267,28 @@ it("confirms deletion from the selected empty cohort editor and clears its membe
     await flushPromises();
     expect(deleted).toBe(true);
     expect(wrapper.text()).not.toContain(cohort.name);
-    expect(wrapper.text()).toContain("Select a cohort to view its members.");
+    expect(wrapper.find(memberRegion).exists()).toBe(false);
   } finally {
     wrapper.unmount();
   }
 });
 
 it("combines cohort search, filters and column sorting in the paginated request", async () => {
-  const fetcher = vi.fn(async (_path: string) => response(empty));
-  const { wrapper } = await mountCohorts(fetcher);
+  const fetcher = vi.fn(async (path: string) =>
+    response(path === scopedList ? { items: [cohort], total: 1 } : empty)
+  );
+  const { wrapper, button, expanded } = await mountCohorts(fetcher);
   try {
     const field = (name: string, label: string) =>
       wrapper.findAllComponents({ name }).find((c) => c.props("label") === label)!;
+    await button(cohort.name).trigger("click");
+    await flushPromises();
+    expect(expanded().attributes("aria-label")).toBe(`Members of ${cohort.name}`);
     field("VTextField", "Search").vm.$emit("update:modelValue", "April");
     field("VSelect", "Date").vm.$emit("update:modelValue", "scheduled");
     field("VSelect", "Members").vm.$emit("update:modelValue", "empty");
     await flushPromises();
+    expect(wrapper.find(memberRegion).exists()).toBe(false);
     const header = wrapper.findAll("th").find((h) => h.text() === "Scoped members")!;
     await header.trigger("click");
     await header.trigger("click");
@@ -167,6 +296,98 @@ it("combines cohort search, filters and column sorting in the paginated request"
     expect(fetcher.mock.calls.at(-1)?.[0]).toBe(
       `${scopedList}&q=April&date=scheduled&members=empty&sort=scopedMemberCount&order=desc`
     );
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it("opens the starter's induction from the name button on New Starters", async () => {
+  const { wrapper, tab, button } = await mountCohorts(async (path) =>
+    response(path === starterList ? { items: [starter], total: 1 } : empty)
+  );
+  try {
+    await tab("New Starters").trigger("click");
+    await flushPromises();
+    const name = button(starter.starterName);
+    expect(name.element.closest("td")?.querySelector("a")).toBeNull();
+    await name.trigger("click");
+    await vi.waitFor(() => expect(wrapper.vm.$route.fullPath).toBe(`/induction/${starter.id}`));
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it("opens the requisition from its RAR button and keeps fallback sources as text", async () => {
+  const source = {
+    kind: "recruitment",
+    applicationId: 37,
+    recruitmentHref: "/hiring-decisions/82?applicantId=37",
+    rarLink: "RAR-245",
+  } as const;
+  const items: InductionSummary[] = [
+    { ...starter, source: { ...source, rarId: 82 } },
+    { ...starter, id: 12, source: { ...source, recruitmentHref: null } },
+    { ...starter, id: 13, source: { ...source, rarId: 82, rarLink: " " } },
+    { ...starter, id: 14 },
+  ];
+  const { wrapper, tab } = await mountCohorts(async (path) =>
+    response(path === starterList ? { items, total: items.length } : empty)
+  );
+  try {
+    await tab("New Starters").trigger("click");
+    await flushPromises();
+    const rows = wrapper.get(".v-window-item--active").findAll("tbody tr");
+    const sources = rows.map((row) => row.findAll("td")[1]!);
+    expect(sources.map((cell) => cell.text())).toEqual([
+      "RAR-245",
+      "RAR-245",
+      "Recruitment",
+      "Manual enrolment",
+    ]);
+    expect(sources.every((cell) => !cell.find("a").exists())).toBe(true);
+    expect(sources.slice(1).every((cell) => !cell.find("button").exists())).toBe(true);
+    const rarButton = sources[0]!.get("button");
+    expect(rarButton.attributes("aria-label") ?? rarButton.text()).toBe("RAR-245");
+    await rarButton.trigger("click");
+    await vi.waitFor(() => expect(wrapper.vm.$route.fullPath).toBe("/rar/82"));
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it("colours each starter status and highlights only positive pending counts", async () => {
+  const items: InductionSummary[] = [
+    { ...starter, progress: { ...progress, pending: 12 } },
+    { ...starter, id: 12, lifecycle: "completed" },
+    { ...starter, id: 13, lifecycle: "cancelled", progress: { ...progress, pending: 1 } },
+  ];
+  const { wrapper, tab } = await mountCohorts(async (path) =>
+    response(path === starterList ? { items, total: items.length } : empty)
+  );
+  try {
+    await tab("New Starters").trigger("click");
+    await flushPromises();
+    const table = wrapper.get(".v-window-item--active table");
+    const chips = wrapper
+      .findAllComponents({ name: "VChip" })
+      .filter((chip) => table.element.contains(chip.element));
+    const chipFor = (label: string) => chips.find((chip) => chip.text() === label);
+    for (const [status, color] of Object.entries({
+      open: "info",
+      completed: "success",
+      cancelled: "error",
+    })) {
+      expect(chipFor(status)?.props("color"), status).toBe(color);
+    }
+    for (const label of ["12 pending", "1 pending"]) {
+      expect(chipFor(label)?.props(), label).toMatchObject({
+        color: "amber",
+        variant: "flat",
+        size: "small",
+      });
+    }
+    expect(table.findAll("td").some((cell) => cell.text() === "0 pending")).toBe(true);
+    expect(chipFor("0 pending")).toBeUndefined();
   } finally {
     wrapper.unmount();
   }
@@ -203,22 +424,6 @@ it("filters starters by unassigned, a scoped cohort, or all cohorts", async () =
 });
 
 it("assigns an open unassigned starter without leaving the workspace", async () => {
-  const progress = { pending: 0, done: 0, notApplicable: 0 };
-  const starter = {
-    id: 11,
-    revision: 3,
-    starterName: "New starter",
-    lifecycle: "open",
-    cohort: null,
-    source: { kind: "manual" },
-    activePhase: "pre-induction",
-    progress,
-    phaseProgress: {
-      "pre-induction": progress,
-      "in-induction": progress,
-      "post-induction": progress,
-    },
-  };
   const items = [
     starter,
     { ...starter, id: 12, cohort },
@@ -334,10 +539,11 @@ it("keeps a failed edit draft and uses the original revision, then refreshes the
     if (path === membersPath || path === "/api/induction?offset=0&limit=20") return response(empty);
     throw new Error(`Unexpected request ${path}`);
   });
-  const { wrapper, dialog, button, field } = await mountCohorts(fetcher);
+  const { wrapper, dialog, expanded, button, field } = await mountCohorts(fetcher);
   await wrapper.get(".v-window-item--active tbody tr").trigger("click");
   await flushPromises();
-  await button("Edit cohort").trigger("click");
+  await button("Edit cohort", expanded()).trigger("click");
+  expect(expanded().attributes("aria-label")).toBe(`Members of ${existing.name}`);
   expect(field("Cohort name").element.value).toBe(existing.name);
   expect(field("Induction start date").element.value).toBe(existing.plannedInductionStartDate);
   await field("Cohort name").setValue(edited.name);
@@ -354,16 +560,15 @@ it("keeps a failed edit draft and uses the original revision, then refreshes the
   await button("Review save", dialog()).trigger("click");
   await button("Confirm", dialog()).trigger("click");
   await flushPromises();
-  expect(document.querySelector('.v-overlay--active[role="dialog"]')).toBeNull();
-  expect(wrapper.text()).toContain("Rescheduled");
-  expect(wrapper.text()).toContain("Start Date: Not set");
-  const row = wrapper.find("tr.cohort-row-selected");
+  expect(document.querySelector(activeDialog)).toBeNull();
+  expect(expanded().attributes("aria-label")).toBe(`Members of ${edited.name}`);
+  const row = wrapper.get('tr[data-expanded="true"]');
   expect(
     row
       ?.findAll("td")
       .slice(0, 3)
       .map((cell) => cell.text())
-  ).toEqual([edited.name, "", "7"]);
+  ).toEqual([edited.name, "Not set", "7"]);
   const writes = fetcher.mock.calls.filter(([, options]) => options?.method);
   expect(writes.map(([path, options]) => [path, JSON.parse(String(options?.body))])).toEqual(
     Array.from({ length: 2 }, () => [
@@ -392,17 +597,19 @@ it.each(["manager", "induction"] as const)(
         return response(empty);
       throw new Error(`Unexpected request ${path}`);
     });
-    const { wrapper, button } = await mountCohorts(fetcher, { ...admin, role });
+    const { wrapper, button, expanded } = await mountCohorts(fetcher, { ...admin, role });
     expect(wrapper.text()).not.toContain("View members");
     expect(wrapper.text()).not.toContain("Add employee");
     expect(wrapper.text()).not.toMatch(/Add cohort|Edit cohort/);
     expect(fetcher.mock.calls.map(([path]) => path)).toEqual([starterList, scopedList]);
     await wrapper.get(".v-window-item--active tbody tr td").trigger("click");
     await flushPromises();
-    expect(wrapper.get("tr.cohort-row-selected").text()).toContain(cohort.name);
-    expect(button("Add employee").element.closest(".v-card")?.textContent).toContain(cohort.name);
-    expect(wrapper.text()).not.toContain("Edit cohort");
-    expect(wrapper.text()).toContain(cohort.name);
+    expect(wrapper.get('tr[data-expanded="true"]').text()).toContain(cohort.name);
+    expect(expanded().text()).toContain("No members in this cohort within your scope.");
+    expect(expanded().find('button[aria-label="Next page"]').exists()).toBe(false);
+    expect(button("Add employee", expanded()).element.disabled).toBe(false);
+    expect(expanded().text()).not.toContain("Edit cohort");
+    expect(expanded().attributes("aria-label")).toBe(`Members of ${cohort.name}`);
     wrapper.unmount();
   }
 );
@@ -415,31 +622,29 @@ it("blocks stale add and edit controls while a saved cohort page is being read b
       if (++cohortReads === 2) return readback.promise;
       return response({ items: [cohort], total: 1 });
     }
-    if (path === starterList) return response(empty);
-    if (path === adminCohorts && options?.method === "POST")
-      return response(
-        {
-          id: 8,
-          name: "New cohort",
-          plannedInductionStartDate: null,
-          revision: 1,
-        },
-        201
-      );
+    if (
+      path === starterList ||
+      path === `/api/induction/cohorts/${cohort.id}/members?offset=0&limit=20`
+    )
+      return response(empty);
+    if (path === `${adminCohorts}/${cohort.id}` && options?.method === "PATCH")
+      return response({ ...cohort, revision: 2 });
     throw new Error(`Unexpected request ${path}`);
   });
-  const { wrapper, button, dialog, field } = await mountCohorts(fetcher);
+  const { wrapper, button, dialog, expanded } = await mountCohorts(fetcher);
   await wrapper
     .findAll("tbody tr")
     .find((row) => row.find("td").text() === cohort.name)!
     .trigger("click");
   await flushPromises();
-  const launchers = [button("Add cohort").element, button("Edit cohort").element];
-  await button("Add cohort").trigger("click");
-  await field("Cohort name").setValue("New cohort");
+  const launchers = [button("Add cohort").element, button("Edit cohort", expanded()).element];
+  await button("Edit cohort", expanded()).trigger("click");
   await button("Review save", dialog()).trigger("click");
-  await button("Confirm", dialog()).trigger("click");
+  const confirm = button("Confirm", dialog());
+  confirm.element.focus();
+  await confirm.trigger("click");
   await flushPromises();
+  await vi.waitFor(() => expect(document.activeElement).toBe(button(cohort.name).element));
   for (const control of launchers) {
     expect(control.disabled).toBe(true);
     control.dispatchEvent(new MouseEvent("click"));
@@ -450,7 +655,7 @@ it("blocks stale add and edit controls while a saved cohort page is being read b
   readback.resolve(response({ items: [cohort], total: 1 }));
   await flushPromises();
   expect(button("Add cohort").element.disabled).toBe(false);
-  expect(button("Edit cohort").element.disabled).toBe(false);
+  expect(button("Edit cohort", expanded()).element.disabled).toBe(false);
   wrapper.unmount();
 });
 
@@ -585,13 +790,24 @@ it("ignores a stale employee search and retries the same enrolment command after
         VRow: slots,
         VCol: slots,
         VBtn: { template: "<button><slot /></button>" },
+        VIcon: true,
         VTextField: true,
         VSelect: true,
+        VRadio: true,
+        VRadioGroup: true,
+        VProgressLinear: true,
         VSpacer: true,
         VCardActions: slots,
         VDataTableServer: {
-          props: ["items"],
-          template: `<button v-for="item in items" :key="item.id" @click="$emit('click:row', $event, { item })">{{ item.name }}</button>`,
+          props: ["items", "itemValue", "expanded", "headers"],
+          emits: ["update:expanded"],
+          inheritAttrs: false,
+          template: `<table><tbody><template v-for="item in items" :key="item.id">
+            <tr @click="$emit('update:expanded', expanded.includes(itemValue(item)) ? [] : [itemValue(item)])">
+              <td><slot name="item.name" :item="item" /></td>
+            </tr>
+            <slot v-if="expanded.includes(itemValue(item))" name="expanded-row" :item="item" :columns="headers" />
+          </template></tbody></table>`,
         },
         InductionStarterTable: true,
         VDialog: { props: ["modelValue"], template: '<div v-if="modelValue"><slot /></div>' },

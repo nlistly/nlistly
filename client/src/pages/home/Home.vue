@@ -13,8 +13,8 @@
 
   <notice-message type="error" v-if="actionsError">{{ actionsError }}</notice-message>
 
-  <div v-if="sessionState === 'signed-in' && (!actionsLoading || actions.length)" class="mb-8">
-    <v-row v-if="actionsLoaded && !actionsError" data-test="home-workspace">
+  <div v-if="sessionState === 'signed-in' && actionsLoaded && !actionsError" class="mb-8">
+    <v-row v-if="actionGroups.length" data-test="home-workspace">
       <v-col cols="12" md="4" lg="3" class="home-action-column">
         <v-card>
           <nav aria-label="Home actions">
@@ -40,7 +40,7 @@
                   :active="selectedActionId === action.id"
                   :prepend-icon="action.icon"
                   :title="action.label"
-                  :aria-label="`${action.label}: ${action.count > 0 ? `${action.count} awaiting your action` : 'Nothing due'}`"
+                  :aria-label="`${action.label}: ${action.count} awaiting your action`"
                   :aria-pressed="selectedActionId === action.id"
                   aria-controls="home-action-detail"
                   @click="selectAction(action.id)">
@@ -48,9 +48,9 @@
                     <v-chip
                       :key="action.count"
                       size="small"
-                      :color="action.count > 0 ? 'amber' : undefined"
-                      :variant="action.count > 0 ? 'flat' : 'tonal'"
-                      :class="{ 'home-action-count--pending font-weight-bold': action.count > 0 }"
+                      color="amber"
+                      variant="flat"
+                      class="home-action-count--pending font-weight-bold"
                       aria-hidden="true">
                       {{ action.count }}
                     </v-chip>
@@ -67,60 +67,38 @@
           <section
             id="home-action-detail"
             data-test="home-action-detail"
-            :aria-labelledby="
-              selectedAction
-                ? 'home-action-title'
-                : actions.length
-                  ? 'home-action-prompt'
-                  : 'home-empty-title'
-            "
+            :aria-labelledby="selectedAction ? 'home-action-title' : 'home-action-prompt'"
             :aria-busy="selectedAction ? !!itemsLoading[selectedAction.id] : false">
             <template v-if="selectedAction">
               <h3 id="home-action-title" class="text-title-large pa-4">
                 {{ selectedAction.label }}
               </h3>
               <v-card-text>
-                <template v-if="selectedSummaryAction">
-                  <v-card
-                    v-if="selectedSummaryAction.queues.length"
-                    variant="outlined"
-                    class="mb-8">
-                    <template #title>
-                      <span class="text-wrap">
-                        {{ selectedSummaryAction.count }} awaiting your action
-                      </span>
-                    </template>
-                    <v-data-table
-                      :headers="summaryHeaders"
-                      :items="selectedSummaryAction.queues"
-                      item-value="id"
-                      :items-per-page="10"
-                      class="elevation-1">
-                      <template #item="{ item }">
-                        <tr>
-                          <td>{{ item.label }}</td>
-                          <td>{{ item.count }}</td>
-                          <td>
-                            <v-btn
-                              size="small"
-                              color="primary"
-                              variant="tonal"
-                              prepend-icon="mdi-arrow-right"
-                              :to="summaryDestination(item.id)"
-                              role="link"
-                              :aria-label="`${item.label}: ${item.count} awaiting your action`">
-                              Open
-                            </v-btn>
-                          </td>
-                        </tr>
-                      </template>
-                      <template #no-data>
-                        <action-items-empty-state />
-                      </template>
-                    </v-data-table>
-                  </v-card>
-                  <action-items-empty-state v-else />
-                </template>
+                <HomeActionDetailTable
+                  v-if="selectedSummaryAction"
+                  :title="`${selectedSummaryAction.count} awaiting your action`"
+                  :headers="summaryHeaders"
+                  :items="selectedSummaryAction.queues"
+                  item-value="id">
+                  <template #item="{ item }">
+                    <tr>
+                      <td>{{ item.label }}</td>
+                      <td>{{ item.count }}</td>
+                      <td>
+                        <v-btn
+                          size="small"
+                          color="primary"
+                          variant="tonal"
+                          prepend-icon="mdi-arrow-right"
+                          :to="summaryDestination(item.id)"
+                          role="link"
+                          :aria-label="`${item.label}: ${item.count} awaiting your action`">
+                          Open
+                        </v-btn>
+                      </td>
+                    </tr>
+                  </template>
+                </HomeActionDetailTable>
                 <div v-else-if="itemsLoading[selectedAction.id]" class="py-4" role="status">
                   <v-progress-circular color="primary" indeterminate />
                   <span class="ml-3">Loading task list…</span>
@@ -135,7 +113,6 @@
                   :items="items[selectedAction.id] ?? null" />
               </v-card-text>
             </template>
-            <action-items-empty-state v-else-if="!actions.length" message-id="home-empty-title" />
             <v-card-text v-else class="py-12 text-center">
               <v-icon icon="mdi-cursor-default-click-outline" size="40" class="mb-3" />
               <h3 id="home-action-prompt" class="text-title-large mb-2">Choose an action</h3>
@@ -147,6 +124,11 @@
         </v-card>
       </v-col>
     </v-row>
+    <action-items-empty-state
+      v-else
+      tag="section"
+      aria-labelledby="home-empty-title"
+      message-id="home-empty-title" />
   </div>
 </template>
 
@@ -158,26 +140,17 @@ import { useHomeActions } from "@/composables/home/useHomeActions";
 import {
   capabilityHomeActions,
   capabilityHomeDestination,
-  adminHomeActions,
   graduateEnrolmentAction,
   graduatePlacementAction,
   graduateUpcomingRotationsAction,
   adminHomeDestination,
 } from "@nlistly/shared";
-import type {
-  GraduateEnrolmentItem,
-  GraduatePlacementReminder,
-  HomeAction,
-  HomeActionApplicantItem,
-  HomeActionInterviewItem,
-  HomeActionItemsResponse,
-  HomeActionInductionItem,
-  HomeActionScheduleItem,
-} from "@nlistly/shared";
+import type { HomeAction, HomeActionItemsResponse } from "@nlistly/shared";
 import NoticeMessage from "@/components/common/NoticeMessage.vue";
 import LoadingIndicator from "@/components/common/LoadingIndicator.vue";
 import ActionItemsTable from "@/components/home/ActionItemsTable.vue";
 import ActionItemsEmptyState from "@/components/home/ActionItemsEmptyState.vue";
+import HomeActionDetailTable from "@/components/home/HomeActionDetailTable.vue";
 
 const { user, getMe, sessionState } = useCurrentUser();
 const router = useRouter();
@@ -186,7 +159,6 @@ const route = useRoute();
 // Only a successful count read may show a caught-up state.
 const {
   actions,
-  loading: actionsLoading,
   loaded: actionsLoaded,
   error: actionsError,
   load: loadActions,
@@ -196,6 +168,7 @@ const {
 let generation = 0;
 
 const selectedActionId = ref<string | null>(null);
+const activeActions = computed(() => actions.value.filter((action) => action.count > 0));
 const summaryHeaders = [
   { title: "Queue", key: "label" },
   { title: "Awaiting", key: "count" },
@@ -232,24 +205,24 @@ const capabilitySections = [
   },
 ];
 const capabilityActions = computed(() =>
-  capabilitySections.map((section) => {
-    const queues = actions.value.filter(
-      (action) =>
-        action.count > 0 && section.definitions.some((definition) => definition.id === action.id)
-    );
-    return {
-      ...section,
-      minRole: "user" as const,
-      count: queues.reduce((total, action) => total + action.count, 0),
-      queues,
-    };
-  })
+  capabilitySections
+    .map((section) => {
+      const queues = activeActions.value.filter((action) =>
+        section.definitions.some((definition) => definition.id === action.id)
+      );
+      return {
+        ...section,
+        minRole: "user" as const,
+        count: queues.reduce((total, action) => total + action.count, 0),
+        queues,
+      };
+    })
+    .filter((action) => action.queues.length)
 );
 const administrationActions = computed(() => {
   if (user.value?.role !== "admin") return [];
-  const queues = actions.value.filter(
-    (action) => action.count > 0 && adminHomeDestination(action.id)
-  );
+  const queues = activeActions.value.filter((action) => adminHomeDestination(action.id));
+  if (!queues.length) return [];
   return [
     {
       id: "admin-submissions",
@@ -267,43 +240,34 @@ const graduateActionIds = new Set<string>([
   graduateUpcomingRotationsAction.id,
 ]);
 const actionGroups = computed<{ label: string; actions: HomeAction[] }[]>(() => {
-  const recruitment = actions.value.filter(
+  const recruitment = activeActions.value.filter(
     (action) =>
       action.id !== "induction-work" &&
       !graduateActionIds.has(action.id) &&
       !capabilityHomeDestination(action.id) &&
       !adminHomeDestination(action.id)
   );
-  const induction = actions.value.filter(
-    (action) => action.id === "induction-work" && action.count > 0
-  );
-  const graduates = actions.value.filter(
-    (action) => graduateActionIds.has(action.id) && action.count > 0
-  );
   return [
-    ...(graduates.length ? [{ label: "Graduates", actions: graduates }] : []),
-    ...(recruitment.length ? [{ label: "Recruitment", actions: recruitment }] : []),
-    ...(induction.length ? [{ label: "Induction", actions: induction }] : []),
     {
-      label: "Capability",
-      actions: capabilityActions.value,
+      label: "Graduates",
+      actions: activeActions.value.filter((action) => graduateActionIds.has(action.id)),
     },
-    ...(administrationActions.value.length
-      ? [{ label: "Administration", actions: administrationActions.value }]
-      : []),
-  ];
+    {
+      label: "Induction",
+      actions: activeActions.value.filter((action) => action.id === "induction-work"),
+    },
+    { label: "Recruitment", actions: recruitment },
+    { label: "Capability", actions: capabilityActions.value },
+    { label: "Administration", actions: administrationActions.value },
+  ].filter((group) => group.actions.length);
 });
 const navigationActions = computed(() => actionGroups.value.flatMap((group) => group.actions));
 const selectedAction = computed(() =>
   navigationActions.value.find((action) => action.id === selectedActionId.value)
 );
-const selectedCapabilityAction = computed(() =>
-  capabilityActions.value.find((action) => action.id === selectedActionId.value)
-);
-const selectedSummaryAction = computed(
-  () =>
-    selectedCapabilityAction.value ??
-    administrationActions.value.find((action) => action.id === selectedActionId.value)
+const summaryActions = computed(() => [...capabilityActions.value, ...administrationActions.value]);
+const selectedSummaryAction = computed(() =>
+  summaryActions.value.find((action) => action.id === selectedActionId.value)
 );
 function summaryDestination(id: string): string | undefined {
   return (
@@ -312,18 +276,8 @@ function summaryDestination(id: string): string | undefined {
   );
 }
 
-// Only the selected recruitment queue is read; switching preserves its cache.
-const items = ref<
-  Record<
-    string,
-    | HomeActionApplicantItem[]
-    | HomeActionInterviewItem[]
-    | HomeActionScheduleItem[]
-    | HomeActionInductionItem[]
-    | GraduateEnrolmentItem[]
-    | GraduatePlacementReminder[]
-  >
->({});
+// Only the selected item queue is read; switching preserves its cache.
+const items = ref<Record<string, HomeActionItemsResponse["items"]>>({});
 const itemsLoading = ref<Record<string, boolean>>({});
 const itemsError = ref<Record<string, string>>({});
 
@@ -393,17 +347,10 @@ async function reload(): Promise<void> {
 function selectFromHash(): void {
   if (!actionsLoaded.value) return;
   const id = route.hash.slice(1);
-  const capability = capabilityActions.value.find(
-    (action) => action.id === id || action.definitions.some((definition) => definition.id === id)
-  );
-  const administration = administrationActions.value.find(
-    (action) =>
-      action.id === id || Object.values(adminHomeActions).some((definition) => definition.id === id)
-  );
   const next = id
-    ? (capability ?? administration ?? navigationActions.value.find((action) => action.id === id))
-    : (navigationActions.value.find((action) => action.count > 0) ??
-      (actions.value.length ? navigationActions.value[0] : undefined));
+    ? (navigationActions.value.find((action) => action.id === id) ??
+      summaryActions.value.find((action) => action.queues.some((queue) => queue.id === id)))
+    : navigationActions.value[0];
   selectedActionId.value = next?.id ?? null;
   if (selectedActionId.value && !selectedSummaryAction.value)
     void loadItems(selectedActionId.value);

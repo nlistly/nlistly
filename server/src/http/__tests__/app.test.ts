@@ -6985,6 +6985,7 @@ describe("dedicated team API application wiring", () => {
       canManage: true,
     };
     const store: TeamStore = {
+      members: async () => [],
       list: async (username) => {
         calls.push(`list:${username}`);
         return { teams: [row], departments: [{ id: 1, name: "SDG" }] };

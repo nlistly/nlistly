@@ -224,6 +224,7 @@ async function summaries(db: Reader, op: InductionOperator, where: SQL, q?: Indu
             : {
                 kind: "recruitment",
                 applicationId: run.sourceApplicationId!,
+                ...(sourceRar ? { rarId: sourceRar } : {}),
                 rarLink: sourceRarLink,
                 ...(sourceRar && sourceProfileId && hasPermission(op.role, "manage:people")
                   ? { applicantProfileId: sourceProfileId }

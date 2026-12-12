@@ -27,6 +27,9 @@ function fixture() {
         lineManagerId: 1,
         orgUnitId: 99,
         teamId: 30,
+        firstName: "Taylor",
+        lastName: "West",
+        roleId: 7,
       },
       ...["admin", "recruiter", "user"].map((securityRole, index) => ({
         id: index + 3,
@@ -43,6 +46,7 @@ function fixture() {
       { id: 99, name: "Other", parentId: null },
     ],
     employee_org_scope_grants: [{ employeeId: 1, orgUnitId: 10, includeDescendants: true }],
+    roles: [{ id: 7, name: "SE", title: "Software Engineer" }],
     teams: [
       { id: 10, name: "Granted team", orgUnitId: 10 },
       { id: 30, name: "Reporting team", orgUnitId: 99 },
@@ -166,11 +170,22 @@ describe("mounted dedicated team API with actual scoped store", () => {
   it.each([null] as const)("refuses role %s before any store reader", async (role) => {
     const { client, list, rows } = await setup({ role });
     await client.get("/api/teams").expect(403);
+    await client.get("/api/teams/30/members").expect(403);
     await client.post("/api/teams").send({ name: "Denied", orgUnitId: 10 }).expect(403);
     await client.patch("/api/teams/10").send({ name: "Denied", orgUnitId: 10 }).expect(403);
     await client.delete("/api/teams/10").expect(403);
     expect(list).not.toHaveBeenCalled();
     expect(rows.audit_events).toEqual([]);
+  });
+  it("serves basic employee names and current job titles for just the requested team", async () => {
+    const { client } = await setup({ username: "user", role: "user" });
+    await client
+      .get("/api/teams/30/members")
+      .expect(200, [{ id: 2, firstName: "Taylor", lastName: "West", title: "Software Engineer" }]);
+    await client.get("/api/teams/10/members").expect(200, []);
+    await client.get("/api/teams/999/members").expect(404);
+    await client.get("/api/teams/0/members").expect(400);
+    await client.get("/api/teams/30/members?includeInactive=true").expect(400);
   });
   it("requires authentication", async () => {
     const { client, list } = await setup({ authenticated: false });
@@ -183,6 +198,7 @@ describe("mounted dedicated team API with actual scoped store", () => {
     async (username) => {
       const { client, rows } = await setup({ username });
       await client.get("/api/teams").expect(403);
+      await client.get("/api/teams/30/members").expect(403);
       await client.post("/api/teams").send({ name: "Denied", orgUnitId: 10 }).expect(403);
       await client.patch("/api/teams/10").send({ name: "Denied", orgUnitId: 10 }).expect(403);
       await client.delete("/api/teams/10").expect(403);
@@ -198,6 +214,7 @@ describe("mounted dedicated team API with actual scoped store", () => {
       const before = structuredClone(rows);
       await client.get("/api/teams").expect(403);
       await client.head("/api/teams").expect(403);
+      await client.get("/api/teams/30/members").expect(403);
       await client.post("/api/teams").send({ name: "Denied", orgUnitId: 10 }).expect(403);
       await client.patch("/api/teams/10").send({ name: "Denied", orgUnitId: 10 }).expect(403);
       await client.delete("/api/teams/10").expect(403);

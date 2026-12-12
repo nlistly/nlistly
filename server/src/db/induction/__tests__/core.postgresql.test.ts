@@ -656,7 +656,7 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
       .select()
       .from(s.workflowStates)
       .where(eq(s.workflowStates.name, "Offer"));
-    async function application() {
+    async function application(applicationId: number) {
       const [rar] = await db
         .insert(s.rars)
         .values({
@@ -673,12 +673,17 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
       await db.insert(s.rarRecruiters).values({ rarId: rar.id, employeeId: recruiter.id });
       const [app] = await db
         .insert(s.rarApplicants)
-        .values({ rarId: rar.id, applicantProfileId: profile.id, workflowStateId: offer.id })
+        .values({
+          id: applicationId,
+          rarId: rar.id,
+          applicantProfileId: profile.id,
+          workflowStateId: offer.id,
+        })
         .returning();
       return app;
     }
-    const first = await application(),
-      second = await application();
+    const first = await application(101),
+      second = await application(102);
     const http = await agent("ind-recruiter");
     const startDate = "2024-02-29";
     const accept = (id: number, requestId = randomUUID(), date: string | null = startDate) =>
@@ -771,9 +776,13 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
       starterName: "Explicit Corrected",
       discipline: { id: updatedDiscipline.id },
     });
-    expect(
-      (await admin.get("/api/induction?q=Corrected&source=recruitment").expect(200)).body.total
-    ).toBe(2);
+    const startersPath = "/api/induction?q=Corrected&source=recruitment";
+    const starters = (await admin.get(startersPath).expect(200)).body;
+    expect(starters.total).toBe(2);
+    expect(starters.items).toMatchObject([
+      { source: { applicationId: first.id, rarId: first.rarId, rarLink: "Intake" } },
+      { source: { applicationId: second.id, rarId: second.rarId, rarLink: "Intake" } },
+    ]);
     const [manager] = await db
       .insert(s.employees)
       .values({
@@ -822,6 +831,12 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
       recruitmentHref: null,
     });
     expect(inductionOnly.body.source).not.toHaveProperty("applicantProfileId");
+    const restricted = (await coordinatorHttp.get(startersPath).expect(200)).body;
+    expect(restricted.items).toHaveLength(2);
+    for (const { source } of restricted.items) {
+      expect(source.rarLink).toBeNull();
+      expect(source).not.toHaveProperty("rarId");
+    }
     await db
       .update(s.employees)
       .set({
@@ -833,6 +848,7 @@ describe.skipIf(!url)("induction HTTP/store on owned PostgreSQL", () => {
       .where(eq(s.employees.id, coordinator.id));
     const both = await coordinatorHttp.get(detailPath).expect(200);
     expect(both.body.source).toMatchObject({
+      rarId: first.rarId,
       rarLink: "Intake",
       recruitmentHref: `/hiring-decisions/${first.rarId}?applicantId=${first.id}`,
     });

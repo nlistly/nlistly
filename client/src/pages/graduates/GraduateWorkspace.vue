@@ -13,198 +13,247 @@
       {{ rotationTabLabel(position) }}
     </v-tab>
   </v-tabs>
-  <v-row v-if="data">
-    <v-col cols="12" md="5">
-      <section aria-labelledby="graduate-list-title">
-        <v-card>
-          <v-card-item>
-            <template #append>
-              <v-btn color="primary" :disabled="disabled || !!editor" @click="openEnrol">
-                Enrol employee
-              </v-btn>
-            </template>
-          </v-card-item>
-          <v-card-text>
+  <section v-if="data" aria-label="Graduate list">
+    <v-card>
+      <v-card-item>
+        <template #append>
+          <v-btn color="primary" :disabled="disabled || !!editor" @click="openEnrol">
+            Enrol employee
+          </v-btn>
+        </template>
+      </v-card-item>
+      <v-card-text>
+        <v-row density="compact">
+          <v-col cols="12" md="6">
             <v-text-field v-model="query" label="Search graduates" maxlength="100" clearable />
-            <v-row density="compact">
-              <v-col cols="12" sm="6">
-                <v-select
-                  v-model="placementFilter"
-                  :items="placementOptions"
-                  item-title="name"
-                  item-value="id"
-                  label="Placement"
-                  clearable />
-              </v-col>
-              <v-col cols="12" sm="6">
-                <v-select
-                  v-model="rotationFilter"
-                  :items="rotationOptions"
-                  item-title="name"
-                  item-value="id"
-                  label="Rotation"
-                  clearable />
-              </v-col>
-            </v-row>
-          </v-card-text>
-          <v-data-table
-            :items="graduateRows"
-            :headers="graduateHeaders"
-            :search="query ?? ''"
-            :filter-keys="['name']"
-            :items-per-page="20"
-            :items-per-page-options="[20]"
-            :loading="loading"
-            :row-props="
-              ({ item }) => ({
-                class: selectedId === item.id ? 'graduate-row-selected' : undefined,
-              })
-            "
-            :no-data-text="
-              visibleGraduates.length
-                ? 'No graduates match your filters.'
-                : tab === 'all'
-                  ? 'No graduates have been enrolled.'
-                  : 'No graduates currently active in this rotation.'
-            "
-            hover
-            @click:row="selectGraduateRow" />
-        </v-card>
-      </section>
-    </v-col>
+          </v-col>
+          <v-col cols="12" sm="6" md="3">
+            <v-select
+              v-model="placementFilter"
+              :items="placementOptions"
+              item-title="name"
+              item-value="id"
+              label="Placement"
+              clearable />
+          </v-col>
+          <v-col cols="12" sm="6" md="3">
+            <v-select
+              v-model="rotationFilter"
+              :items="rotationOptions"
+              item-title="name"
+              item-value="id"
+              label="Rotation"
+              clearable />
+          </v-col>
+        </v-row>
+      </v-card-text>
+      <v-data-table
+        :items="graduateRows"
+        :headers="graduateHeaders"
+        :search="query ?? ''"
+        :filter-keys="['name']"
+        :items-per-page="20"
+        :items-per-page-options="[20]"
+        :loading="loading"
+        :row-props="
+          ({ item }) => ({
+            class: selectedId === item.id ? 'graduate-row-selected' : undefined,
+          })
+        "
+        :no-data-text="
+          visibleGraduates.length
+            ? 'No graduates match your filters.'
+            : tab === 'all'
+              ? 'No graduates have been enrolled.'
+              : 'No graduates currently active in this rotation.'
+        "
+        hover
+        @click:row="selectGraduateRow">
+        <template #[`item.name`]="{ item }">
+          <button
+            type="button"
+            class="text-primary text-start font-weight-medium"
+            aria-haspopup="dialog"
+            :disabled="disabled || !!editor">
+            {{ item.name }}
+          </button>
+        </template>
+      </v-data-table>
+    </v-card>
+  </section>
 
-    <v-col cols="12" md="7">
-      <section aria-label="Graduate details">
-        <v-card v-if="!graduate && graduateRows.length" variant="outlined">
-          <v-card-text>Select a graduate to view their details.</v-card-text>
-        </v-card>
-        <v-card v-if="graduate" variant="outlined" class="mb-4">
-          <v-card-title>{{ graduate.name }}</v-card-title>
-          <v-card-text>
-            <p class="mb-2">
+  <RecordDetailDrawer
+    :model-value="!!graduate"
+    :title="graduate?.name ?? ''"
+    close-label="Close graduate details"
+    @update:model-value="updateDrawer"
+    @after-enter="scrollToTargetRotation">
+    <template #heading>
+      <template v-if="graduate">
+        <v-avatar color="primary" variant="tonal" size="44" aria-hidden="true">
+          {{ nameInitials(graduate.name) }}
+        </v-avatar>
+        <div class="text-break">
+          <p class="ma-0 text-body-small text-medium-emphasis">Graduate details</p>
+          <h2 class="ma-0 text-title-large font-weight-bold">{{ graduate.name }}</h2>
+        </div>
+      </template>
+    </template>
+    <div v-if="graduate" :key="graduate.id" class="px-sm-2 text-break">
+      <section class="pb-4 mb-4 border-b" aria-label="Programme">
+        <p class="ma-0 text-label-medium text-medium-emphasis">Programme</p>
+        <h3 class="mt-1 mb-0 text-title-large font-weight-bold">
+          {{ graduate.templateName ?? "No programme assigned" }}
+        </h3>
+        <p class="text-body-medium text-medium-emphasis mt-1 mb-0">
+          {{ departmentName(graduate.programmeOrgUnitId) }} ·
+          {{ graduate.inductionCohortName ?? "No induction cohort" }}
+        </p>
+        <p v-if="graduate.withdrawal" class="mt-3">
+          Withdrawn {{ dateLabel(graduate.withdrawal.at) }} · {{ graduate.withdrawal.reason }}
+        </p>
+        <div v-else-if="!graduate.employeeId && !graduate.placedAt" class="mt-3">
+          <notice-message type="info">
+            An active employee record is required before this graduate can start a rotation.
+          </notice-message>
+          <v-btn
+            v-if="linkableProfileId"
+            color="primary"
+            variant="tonal"
+            aria-haspopup="dialog"
+            :disabled="disabled || !!editor"
+            @click="employeeLinkOpen = true">
+            Link employee
+          </v-btn>
+        </div>
+        <template v-if="!graduate.rotations.length && programmeOpen">
+          <v-btn
+            class="mt-3"
+            color="primary"
+            :disabled="disabled || !!editor || !enabledTemplates.length"
+            @click="openPlan">
+            Assign programme
+          </v-btn>
+          <p v-if="!enabledTemplates.length" class="mt-2 text-body-medium">
+            No active programme template for this department.
+          </p>
+        </template>
+      </section>
+      <GraduateRotationTimeline
+        v-if="graduate.rotations.length"
+        :graduate="graduate"
+        :preferred-rotation-id="
+          targetRotationId ?? (programmeOpen ? (nextRotation?.id ?? null) : null)
+        "
+        :placement-label="rotationPlacement"
+        :lead-label="rotationLeadName"
+        v-slot="{ rotation }">
+        <div v-if="programmeOpen && !rotation.completedAt" class="d-flex flex-wrap ga-2 mt-3">
+          <v-btn
+            v-if="!rotation.startedAt"
+            color="primary"
+            :variant="graduate.placementDueRotationId === rotation.id ? 'flat' : 'tonal'"
+            :disabled="disabled || !!editor"
+            @click="reschedule(rotation)">
+            {{
+              graduate.placementDueRotationId === rotation.id
+                ? "Assign placement"
+                : "Edit planned rotation"
+            }}
+          </v-btn>
+          <v-btn
+            v-if="nextRotation?.id === rotation.id"
+            variant="tonal"
+            color="primary"
+            :disabled="
+              disabled ||
+              !!editor ||
+              (!rotation.startedAt && (!graduate.employeeId || rotation.leadId === null))
+            "
+            @click="confirmRotation(rotation.id, rotation.startedAt ? 'complete' : 'start')">
+            {{ rotation.startedAt ? "Complete rotation" : "Start rotation" }}
+          </v-btn>
+        </div>
+      </GraduateRotationTimeline>
+      <v-btn
+        v-if="readyForPlacement"
+        class="mb-4"
+        color="primary"
+        :disabled="disabled || !!editor || !graduate.employeeId"
+        @click="openPlacement">
+        Set permanent placement
+      </v-btn>
+      <details
+        class="graduate-record"
+        :class="{ 'border-t': graduate.rotations.length }"
+        :open="!graduate.rotations.length || !!graduate.placedAt">
+        <summary
+          class="d-flex align-center justify-space-between ga-2 py-3 cursor-pointer text-title-small font-weight-bold">
+          Graduate record
+          <v-icon icon="mdi-chevron-down" size="small" />
+        </summary>
+        <dl class="record-fields ma-0 pb-4 text-body-medium">
+          <div>
+            <dt class="text-body-small text-medium-emphasis">Recruitment source</dt>
+            <dd class="ma-0">
               {{
                 graduate.sourceApplicationId === null
                   ? "Manual enrolment"
-                  : graduate.sourceRarLink?.trim()
-                    ? graduate.sourceRarLink
-                    : "Accepted graduate offer"
+                  : graduate.sourceRarLink?.trim() || "Accepted graduate offer"
               }}
-            </p>
-            <p v-if="graduate.withdrawal" class="mb-2">
-              Withdrawn {{ dateLabel(graduate.withdrawal.at) }} · {{ graduate.withdrawal.reason }}
-            </p>
-            <notice-message v-else-if="!graduate.employeeId && !graduate.placedAt" type="info">
-              Link this applicant to an active employee record to enroll into the grad programme.
-            </notice-message>
-            <p>Programme department · {{ departmentName(graduate.programmeOrgUnitId) }}</p>
-            <p>Induction cohort · {{ graduate.inductionCohortName ?? "Not assigned" }}</p>
-            <v-btn
-              v-if="canAssignInductionCohort"
-              class="mt-2"
-              variant="tonal"
-              :disabled="disabled || !!editor || !data?.cohorts.length"
-              @click="openInductionCohort">
-              Enroll into induction
-            </v-btn>
-            <p v-if="inductionAvailabilityMessage" class="mt-2">
-              {{ inductionAvailabilityMessage }}
-            </p>
-            <p v-if="graduate.templateName" class="mt-2">Programme · {{ graduate.templateName }}</p>
-            <p v-if="graduate.placement" class="mt-2">
-              Permanent placement ·
+            </dd>
+          </div>
+          <div>
+            <dt class="text-body-small text-medium-emphasis">Employee record</dt>
+            <dd class="ma-0">{{ graduate.employeeId ? "Linked" : "Unlinked" }}</dd>
+          </div>
+          <div>
+            <dt class="text-body-small text-medium-emphasis">Programme department</dt>
+            <dd class="ma-0">{{ departmentName(graduate.programmeOrgUnitId) }}</dd>
+          </div>
+          <div>
+            <dt class="text-body-small text-medium-emphasis">Induction cohort</dt>
+            <dd class="ma-0">{{ graduate.inductionCohortName ?? "Not assigned" }}</dd>
+          </div>
+          <div>
+            <dt class="text-body-small text-medium-emphasis">Permanent placement</dt>
+            <dd v-if="graduate.placement" class="ma-0">
               {{ teamName(graduate.placement.teamId, graduate.placement.orgUnitId) }} · Line manager
               {{ personName(graduate.placement.leadId) }}
-            </p>
-            <v-btn
-              v-if="!graduate.rotations.length && programmeOpen"
-              class="mt-3"
-              variant="tonal"
-              :disabled="disabled || !!editor || !enabledTemplates.length"
-              @click="openPlan">
-              Assign programme
-            </v-btn>
-            <p
-              v-if="programmeOpen && !graduate.rotations.length && !enabledTemplates.length"
-              class="mt-2">
-              No active programme template for this department.
-            </p>
-            <v-btn
-              v-if="canWithdraw"
-              class="mt-3"
-              variant="text"
-              :disabled="disabled || !!editor"
-              @click="openWithdrawal">
-              Withdraw enrolment
-            </v-btn>
-          </v-card-text>
-        </v-card>
-        <v-card
-          v-for="rotation in graduate?.rotations ?? []"
-          :id="`rotation-${rotation.id}`"
-          :key="rotation.id"
-          :class="{ 'border-primary': targetRotationId === rotation.id }"
-          variant="outlined"
-          class="mb-3">
-          <v-card-title class="text-wrap">
-            {{ rotation.position }}. {{ rotation.title }}
-          </v-card-title>
-          <v-card-subtitle>
-            {{ rotation.completedAt ? "Completed" : rotation.startedAt ? "Active" : "Planned" }}
-          </v-card-subtitle>
-          <v-card-text>
-            <p v-if="rotation.leadId !== null">
-              {{ rotationPlacement(rotation) }} · Lead {{ rotationLeadName(rotation) }}
-            </p>
-            <p v-else>Placement not assigned</p>
-            <notice-message
-              v-if="graduate?.placementDueRotationId === rotation.id"
-              type="warning"
-              class="mt-2">
-              Assign a placement and lead for this rotation (planned start {{ rotation.startsOn }}).
-            </notice-message>
-            <p>
-              Planned {{ rotation.startsOn }} to {{ rotation.endsOn }} · Template default
-              {{ rotation.months }} months
-            </p>
-            <p v-if="rotation.startedAt">Started {{ dateLabel(rotation.startedAt) }}</p>
-            <p v-if="rotation.completedAt">Completed {{ dateLabel(rotation.completedAt) }}</p>
-            <v-btn
-              v-if="!rotation.startedAt && programmeOpen"
-              class="mt-3 mr-2"
-              variant="text"
-              :disabled="disabled || !!editor"
-              @click="reschedule(rotation)">
-              {{
-                graduate?.placementDueRotationId === rotation.id
-                  ? "Assign placement"
-                  : "Edit planned rotation"
-              }}
-            </v-btn>
-            <v-btn
-              v-if="nextRotation?.id === rotation.id && programmeOpen"
-              class="mt-3"
-              variant="tonal"
-              color="primary"
-              :disabled="
-                disabled ||
-                !!editor ||
-                (!rotation.startedAt && (!graduate?.employeeId || rotation.leadId === null))
-              "
-              @click="confirmRotation(rotation.id, rotation.startedAt ? 'complete' : 'start')">
-              {{ rotation.startedAt ? "Complete rotation" : "Start rotation" }}
-            </v-btn>
-          </v-card-text>
-        </v-card>
-        <v-btn
-          v-if="readyForPlacement"
-          color="primary"
-          :disabled="disabled || !!editor || !graduate?.employeeId"
-          @click="openPlacement">
-          Set permanent placement
-        </v-btn>
-      </section>
-    </v-col>
-  </v-row>
+            </dd>
+            <dd v-else class="ma-0">Not recorded</dd>
+          </div>
+        </dl>
+        <p v-if="inductionAvailabilityMessage" class="mb-3 text-body-medium">
+          {{ inductionAvailabilityMessage }}
+        </p>
+        <div v-if="canAssignInductionCohort || canWithdraw" class="d-flex flex-wrap ga-2 pb-4">
+          <v-btn
+            v-if="canAssignInductionCohort"
+            variant="tonal"
+            :disabled="disabled || !!editor || !data?.cohorts.length"
+            @click="openInductionCohort">
+            Enroll into induction
+          </v-btn>
+          <v-btn
+            v-if="canWithdraw"
+            variant="text"
+            :disabled="disabled || !!editor"
+            @click="openWithdrawal">
+            Withdraw enrolment
+          </v-btn>
+        </div>
+      </details>
+    </div>
+  </RecordDetailDrawer>
+
+  <ApplicantEmployeeDialog
+    v-if="employeeLinkOpen && linkableProfileId"
+    :key="linkableProfileId"
+    :profile-id="linkableProfileId"
+    link-only
+    @close="closeEmployeeLink"
+    @saved="closeEmployeeLink(true)" />
 
   <v-dialog
     :model-value="!!editor"
@@ -354,7 +403,7 @@
 
 <script setup lang="ts">
 import { computed, inject, ref, watch } from "vue";
-import { routeLocationKey } from "vue-router";
+import { routeLocationKey, routerKey } from "vue-router";
 import type {
   GraduateCommand,
   GraduateRotation,
@@ -363,9 +412,14 @@ import type {
   GraduateWorkspace,
 } from "@nlistly/shared";
 import { useGraduateSurface } from "@/composables/graduates/useGraduateSurface";
+import { useCurrentUser } from "@/composables/platform/useCurrentUser";
+import ApplicantEmployeeDialog from "@/components/recruitment/ApplicantEmployeeDialog.vue";
 import LoadingIndicator from "@/components/common/LoadingIndicator.vue";
 import NoticeMessage from "@/components/common/NoticeMessage.vue";
 import PageHeader from "@/components/common/PageHeader.vue";
+import RecordDetailDrawer from "@/components/common/RecordDetailDrawer.vue";
+import GraduateRotationTimeline from "@/components/graduates/GraduateRotationTimeline.vue";
+import { noteInitials as nameInitials } from "@/lib/recruitment/applicantNotes";
 
 type Editor =
   | "enrol"
@@ -388,6 +442,8 @@ type DraftRotation = GraduateTemplateStep & {
   endsOn: string;
 };
 const route = inject(routeLocationKey, undefined);
+const router = inject(routerKey, undefined);
+const { can } = useCurrentUser();
 const tab = ref<"all" | number>("all");
 const selectedId = ref<number | null>(null);
 const query = ref<string | null>(null);
@@ -405,6 +461,7 @@ const rotationStates = {
 type RotationStatus = number | keyof typeof rotationStates;
 const rotationFilter = ref<RotationStatus | null>(null);
 const editor = ref<Editor | null>(null);
+const employeeLinkOpen = ref(false);
 const enrolEmployee = ref<number | null>(null);
 const startInduction = ref(false);
 const cohortId = ref<number | null>(null);
@@ -423,6 +480,7 @@ function reset() {
   query.value = null;
   placementFilter.value = rotationFilter.value = null;
   editor.value = null;
+  employeeLinkOpen.value = false;
   enrolEmployee.value =
     cohortId.value =
     planTemplateId.value =
@@ -435,8 +493,8 @@ function reset() {
   plan.value = [];
   originalRotation.value = null;
 }
-const { data, loading, busy, error, save } = useGraduateSurface(reset);
-const disabled = computed(() => loading.value || busy.value);
+const { data, loading, busy, error, save, refresh } = useGraduateSurface(reset);
+const disabled = computed(() => loading.value || busy.value || employeeLinkOpen.value);
 const graduateHeaders = [
   { title: "Graduate", key: "name" },
   { title: "Status", key: "status" },
@@ -525,13 +583,37 @@ const graduateRows = computed(() =>
     };
   })
 );
-function selectGraduate(id: number) {
-  if (!disabled.value && !editor.value) selectedId.value = id;
+function selectGraduateRow(event: MouseEvent, { item }: { item: { id: number } }) {
+  if (disabled.value || editor.value) return;
+  if (event.currentTarget instanceof HTMLTableRowElement) {
+    event.currentTarget.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+  }
+  selectedId.value = item.id;
 }
-function selectGraduateRow(_event: MouseEvent, { item }: { item: { id: number } }) {
-  selectGraduate(item.id);
+function updateDrawer(open: boolean) {
+  if (open || editor.value || employeeLinkOpen.value) return;
+  selectedId.value = null;
+  if (route?.query.graduate && router) {
+    const query = { ...route.query };
+    delete query.graduate;
+    const hash = /^#rotation-\d+$/.test(route.hash) ? "" : route.hash;
+    void router.replace({ path: route.path, query, hash });
+  }
 }
 const graduate = computed(() => visibleGraduates.value.find((row) => row.id === selectedId.value));
+const linkableProfileId = computed(() =>
+  can("manage:applicants") && can("manage:people")
+    ? graduate.value?.linkableApplicantProfileId
+    : undefined
+);
+watch([selectedId, linkableProfileId], () => {
+  employeeLinkOpen.value = false;
+});
+function closeEmployeeLink(linkWritten: boolean) {
+  if (!employeeLinkOpen.value) return;
+  employeeLinkOpen.value = false;
+  if (linkWritten) void refresh();
+}
 const canAssignInductionCohort = computed(
   () =>
     graduate.value?.inductionCohortName === null &&
@@ -582,14 +664,15 @@ const targetRotationId = computed(() => {
   const id = routeId(route?.hash.match(/^#rotation-(\d+)$/)?.[1]);
   return graduate.value?.rotations.some((row) => row.id === id) ? id : null;
 });
-watch(
-  targetRotationId,
-  (id) => {
-    if (id !== null)
-      document.getElementById(`rotation-${id}`)?.scrollIntoView?.({ block: "nearest" });
-  },
-  { flush: "post" }
-);
+function scrollToTargetRotation() {
+  if (targetRotationId.value === null) return;
+  const entry = document.getElementById(`rotation-${targetRotationId.value}`);
+  if (entry instanceof HTMLDetailsElement) {
+    entry.open = true;
+    entry.scrollIntoView?.({ block: "nearest" });
+  }
+}
+watch(targetRotationId, scrollToTargetRotation, { flush: "post" });
 const enabledTemplates = computed(() =>
   activeTemplates.value.filter((row) => row.orgUnitId === graduate.value?.programmeOrgUnitId)
 );
@@ -871,5 +954,17 @@ function submit() {
 
 :deep(tr.graduate-row-selected > td:first-child) {
   border-inline-start: 4px solid rgb(var(--v-theme-primary));
+}
+
+.graduate-record summary::-webkit-details-marker {
+  display: none;
+}
+.graduate-record[open] > summary .v-icon {
+  transform: rotate(180deg);
+}
+.record-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 16px;
 }
 </style>

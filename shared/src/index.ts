@@ -535,7 +535,8 @@ export type ApplicantProfile = ApplicantProfileInput & {
 export type ApplicantProfileDetail = ApplicantProfile & { applications: Applicant[] };
 /** Explicit, manager-authorized employment link; neither branch grants access. */
 export type ApplicantProfileEmployeeLinkInput =
-  { employeeId: number; employee?: never } | { employee: EmployeeInput; employeeId?: never };
+  | { employeeId: number; employee?: never; requireActiveEmployee?: true }
+  | { employee: EmployeeInput; employeeId?: never; requireActiveEmployee?: never };
 
 export type ApplicantHistoryEvent = {
   id: number;

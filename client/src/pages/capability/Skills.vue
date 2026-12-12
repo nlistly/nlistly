@@ -96,8 +96,7 @@
                 <notice-message v-if="profileError" type="error">{{ profileError }}</notice-message>
                 <div v-if="profile?.employeeId === item.id" data-test="skills-profile">
                   <p class="text-body-medium text-medium-emphasis mb-4">
-                    {{ profile.name }} · Self-reported skills and interests, not assessed
-                    proficiency or qualification awards.
+                    {{ profile.name }} · Self-reported skills and interests.
                     <v-chip size="small" variant="tonal">Read-only</v-chip>
                   </p>
                   <v-row>
@@ -154,8 +153,7 @@
 
     <v-card-text>
       <p class="text-body-medium text-medium-emphasis mb-4">
-        {{ profile.name }} · Self-reported skills and interests, not assessed proficiency or
-        qualification awards.
+        {{ profile.name }} · Self-reported skills and interests
         <v-chip v-if="!ownProfile" size="small" variant="tonal">Read-only</v-chip>
       </p>
       <v-card

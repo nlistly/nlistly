@@ -38,7 +38,14 @@ function employeeLinkInput(value: unknown): ApplicantProfileEmployeeLinkInput | 
   const hasId = Object.hasOwn(value, "employeeId");
   const hasEmployee = Object.hasOwn(value, "employee");
   if (hasId === hasEmployee) return undefined;
-  if (hasId) return positiveId(value.employeeId) ? { employeeId: value.employeeId } : undefined;
+  if (value.requireActiveEmployee !== undefined && (!hasId || value.requireActiveEmployee !== true))
+    return undefined;
+  if (hasId) {
+    if (!positiveId(value.employeeId)) return undefined;
+    return value.requireActiveEmployee
+      ? { employeeId: value.employeeId, requireActiveEmployee: true }
+      : { employeeId: value.employeeId };
+  }
   const employee = validateEmployeeInput(value.employee);
   if (employee) requireRolelessEmployeeCreate(employee);
   return employee ? { employee } : undefined;
@@ -158,7 +165,11 @@ export function applicantProfileRoutes(
         return;
       }
       if (result.status === "employee_not_found") {
-        response.status(404).json({ error: "Employee not found." });
+        response.status(404).json({
+          error: input.requireActiveEmployee
+            ? "This employee is no longer available. Select another active employee."
+            : "Employee not found.",
+        });
         return;
       }
       if (result.status === "conflict") {

@@ -146,7 +146,8 @@ async function setup(
     documentRoot,
     router,
     fetcher,
-    tab: (label: string) => wrapper.findAll('[role="tab"]').find((node) => node.text() === label)!,
+    tab: (label: string) =>
+      wrapper.findAll('[role="tab"]').find((node) => node.text().startsWith(label))!,
     button: (label: string) =>
       documentRoot.findAll("button").find((node) => node.text() === label)!,
     field(label: string) {
@@ -166,7 +167,7 @@ async function setup(
 describe("induction detail lifecycle", () => {
   it("removes the current cohort without selecting a replacement", async () => {
     const initial = { ...fixture(1, "Starter"), cohort: { id: 12, name: "Orientation" } };
-    const { button, fetcher } = await setup(async () => response(initial));
+    const { wrapper, button, fetcher } = await setup(async () => response(initial));
     fetcher.mockImplementation(async (path, options) => {
       if (path.startsWith("/api/induction/cohorts?")) return response({ items: [], total: 0 });
       expect(path).toBe("/api/induction/1/cohort");
@@ -174,6 +175,7 @@ describe("induction detail lifecycle", () => {
       expect(JSON.parse(String(options?.body))).toEqual({ expectedRevision: 1, cohortId: null });
       return response({ ...initial, cohort: null, revision: 2 });
     });
+    await wrapper.get("details > summary").trigger("click");
     await button("Change cohort").trigger("click");
     await flushPromises();
     await button("Remove from current cohort").trigger("click");
@@ -206,6 +208,7 @@ describe("induction detail lifecycle", () => {
       if (path === "/api/employees") return response([]);
       throw new Error(`Unexpected request ${path}`);
     });
+    await wrapper.get("details > summary").trigger("click");
     expect(wrapper.text()).toContain("ENG-0024");
     expect(wrapper.text()).not.toContain("Application #24");
     await button("Link to employee").trigger("click");
@@ -216,26 +219,44 @@ describe("induction detail lifecycle", () => {
     ).toBe("Test");
     expect(router.currentRoute.value.fullPath).toBe("/induction/1");
   });
-  it("opens the active phase in five native tabs without moving the induction when browsing", async () => {
-    const initial = { ...fixture(1, "Starter"), activePhase: "in-induction" as const };
-    const { wrapper, fetcher } = await setup(async () => response(initial));
-    const tabs = wrapper.findAll('[role="tab"]');
-    expect(tabs.map((tab) => tab.text())).toEqual([
-      "Pre-induction",
-      "In-induction",
-      "Post-induction",
-      "Notes",
-      "History",
-    ]);
-    expect(tabs[1]!.attributes("aria-selected")).toBe("true");
-    await tabs[3]!.trigger("click");
+  it("shows the starter and cohort above a collapsed plan and keeps the plan open when browsing", async () => {
+    const initial: Detail = {
+      ...fixture(1, "Test Starter"),
+      activePhase: "in-induction",
+      role: { id: 8, name: "Software Engineer" },
+      team: { id: 9, name: "Platform Engineering" },
+      cohort: { id: 12, name: "March intake" },
+    };
+    const { wrapper, fetcher, tab } = await setup(async () => response(initial));
+    const header = wrapper.get("header");
+    const details = wrapper.get<HTMLDetailsElement>("details");
+    const summary = details.get("summary");
+    expect(header.get("h1").text()).toBe(initial.starterName);
+    expect(header.text().toLowerCase()).toContain("open");
+    expect(header.text()).toContain("Software Engineer · Platform Engineering");
+    expect(header.text()).toContain("In-induction");
+    expect(summary.text()).toContain("Starter details");
+    expect(summary.text()).toContain("March intake");
+    expect(details.element.open).toBe(false);
+    expect(tab("In-induction").attributes("aria-selected")).toBe("true");
+    expect(tab("In-induction").text()).toContain("Active");
+    await summary.trigger("click");
+    expect(details.element.open).toBe(true);
+    expect(details.text()).toContain("Software Engineer");
+    expect(details.text()).toContain("Platform Engineering");
+    expect(details.text()).toContain("Edit plan");
+    await tab("Notes").trigger("click");
     expect(wrapper.text()).toContain("No notes yet.");
-    expect(wrapper.text()).toContain("open · In-induction");
+    expect(details.element.open).toBe(true);
+    expect(tab("Notes").attributes("aria-selected")).toBe("true");
+    expect(tab("In-induction").text()).toContain("Active");
+    expect(tab("In-induction").attributes("aria-selected")).toBe("false");
     expect(fetcher.mock.calls.filter(([, options]) => options?.method)).toHaveLength(0);
   });
-  it("links each native tab to its labelled tabpanel", async () => {
+  it("links each tab to its labelled panel and selects the panel when keyboard focus moves", async () => {
     const { wrapper } = await setup(async () => response(fixture(1, "Starter")));
-    const tabs = wrapper.findAll('[role="tab"]');
+    const tabList = wrapper.get('[role="tablist"]');
+    const tabs = tabList.findAll<HTMLButtonElement>('[role="tab"]');
     const tabIds = tabs.map((tab) => tab.attributes("id"));
     const panelIds = tabs.map((tab) => tab.attributes("aria-controls"));
     expect(tabIds).toHaveLength(5);
@@ -252,14 +273,34 @@ describe("induction detail lifecycle", () => {
     }
     expect(tabs.map((tab) => tab.attributes("id"))).toEqual(tabIds);
     expect(tabs.map((tab) => tab.attributes("aria-controls"))).toEqual(panelIds);
+    const first = tabs[0]!;
+    const next = tabs[1]!;
+    const last = tabs[4]!;
+    last.element.focus();
+    await last.trigger("keydown", { key: "Home" });
+    expect(document.activeElement).toBe(first.element);
+    expect(first.attributes("aria-selected")).toBe("true");
+    const forward =
+      tabList.attributes("aria-orientation") === "vertical" ? "ArrowDown" : "ArrowRight";
+    await first.trigger("keydown", { key: forward });
+    expect(document.activeElement).toBe(next.element);
+    expect(next.attributes("aria-selected")).toBe("true");
   });
 
   it("updates a future checklist item via a checkbox without exposing task provenance", async () => {
     const initial = fixture(1, "Starter");
-    initial.tasksByPhase["post-induction"] = [badgeTask()];
+    const task = badgeTask();
+    initial.tasksByPhase["post-induction"] = [
+      task,
+      { ...task, id: 43, title: "Return key", state: "done" },
+      { ...task, id: 44, title: "Return pass", state: "not_applicable", reason: "No pass issued" },
+      { ...task, id: 45, title: "Return fob", superseded: true },
+    ];
+    initial.phaseProgress["post-induction"] = { pending: 1, done: 1, notApplicable: 1 };
     const updated = structuredClone(initial);
     updated.revision = 2;
     updated.tasksByPhase["post-induction"][0]!.state = "done";
+    updated.phaseProgress["post-induction"] = { pending: 0, done: 2, notApplicable: 1 };
     let finish!: (response: Response) => void;
     const write = vi
       .fn()
@@ -271,7 +312,16 @@ describe("induction detail lifecycle", () => {
       )
       .mockResolvedValueOnce(response(initial));
     const { wrapper, tab, fetcher } = await setup(async () => response(initial), write);
+    expect(tab("Pre-induction").text()).toContain("0 pending");
+    expect(tab("Post-induction").text()).toContain("1 pending");
     await tab("Post-induction").trigger("click");
+    const panel = wrapper.get(`#${tab("Post-induction").attributes("aria-controls")}`);
+    const pendingChip = () =>
+      wrapper
+        .findAllComponents({ name: "VChip" })
+        .find((chip) => panel.element.contains(chip.element) && chip.text().endsWith("pending"));
+    expect(pendingChip()?.props("color")).toBe("amber");
+    expect(panel.text()).toContain("2 of 3 resolved");
     expect(wrapper.text()).toContain("Equipment");
     expect(wrapper.text()).toContain("Hand it to reception");
     expect(wrapper.text()).not.toContain("Task audit actor");
@@ -286,11 +336,15 @@ describe("induction detail lifecycle", () => {
     finish(response(updated));
     await flushPromises();
     expect(checkbox.element.checked).toBe(true);
+    expect(tab("Post-induction").text()).toContain("0 pending");
+    expect(panel.text()).toContain("0 pending");
+    expect(pendingChip()?.props("color")).not.toBe("amber");
+    expect(panel.text()).toContain("3 of 3 resolved");
     await checkbox.setValue(false);
     await flushPromises();
     expect(checkbox.element.checked).toBe(false);
     expect(tab("Post-induction").attributes("aria-selected")).toBe("true");
-    expect(wrapper.text()).toContain("open · Pre-induction");
+    expect(tab("Pre-induction").text()).toContain("Active");
     expect(
       fetcher.mock.calls
         .filter(([, options]) => options?.method)
@@ -306,6 +360,7 @@ describe("induction detail lifecycle", () => {
       response(fixture(1, "Starter"))
     );
     expect(wrapper.text()).not.toContain("Move to Post-induction.");
+    await wrapper.get("details > summary").trigger("click");
     const fab = button("Manage induction");
     expect(fab.attributes("aria-haspopup")).toBe("dialog");
     await fab.trigger("click");
@@ -314,7 +369,7 @@ describe("induction detail lifecycle", () => {
     expect(dialog.text()).toContain("Move to Post-induction.");
     expect(dialog.text()).toContain("Checklist is empty.");
     expect(button("Complete induction").element.disabled).toBe(true);
-    expect(button("Edit").element.disabled).toBe(true);
+    expect(button("Edit plan").element.disabled).toBe(true);
     await button("Advance to In-induction").trigger("click");
     expect(
       documentRoot.findAll('[role="dialog"].v-overlay--active').map((node) => node.text())
@@ -410,6 +465,8 @@ describe("induction detail lifecycle", () => {
     const activeDialog = () => documentRoot.find('[role="dialog"].v-overlay--active');
     replace(2, "manager");
     await flushPromises();
+    await wrapper.get("details > summary").trigger("click");
+    expect(wrapper.get<HTMLDetailsElement>("details").element.open).toBe(true);
     await tab("History").trigger("click");
     await button("Manage induction").trigger("click");
     await button("Re-open induction").trigger("click");
@@ -419,6 +476,7 @@ describe("induction detail lifecycle", () => {
     await router.push("/induction/2");
     await flushPromises();
     expect(wrapper.text()).toContain("New starter");
+    expect(wrapper.get<HTMLDetailsElement>("details").element.open).toBe(false);
     expect(tab("Pre-induction").attributes("aria-selected")).toBe("true");
     expect(activeDialog().exists()).toBe(false);
     finish(response({ previewToken: "obsolete", add: [], dates: old.dates }));
@@ -496,7 +554,7 @@ describe("induction detail lifecycle", () => {
       expectedRevision: 2,
       state: "pending",
     });
-    expect(wrapper.text()).toContain("open · Pre-induction");
+    expect(tab("Pre-induction").text()).toContain("Active");
   });
 
   it("keeps the note draft on same-session router refresh and a failed write; consumes a successful write without a follow-up read", async () => {

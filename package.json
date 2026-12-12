@@ -1,6 +1,6 @@
 {
   "name": "nlistly",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Workforce planning application",
   "license": "MIT",
   "workspaces": [
@@ -36,13 +36,17 @@
       "esbuild": "0.25.12"
     },
     "exceljs": {
-      "uuid": "14.0.3"
+      "uuid": "14.0.3",
+      "unzipper": "0.12.5"
     },
     "js-beautify": {
-      "glob": "14.0.6"
+      "glob": "14.0.9"
     },
     "editorconfig": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.12"
+    },
+    "archiver-utils": {
+      "glob": "14.0.9"
     }
   },
   "engines": {

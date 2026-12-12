@@ -286,29 +286,37 @@ export function createApplicantProfileStore(
               )
               .for("update");
             if (!candidate) return { status: "not_found" };
-            if (candidate.employeeId !== null) {
-              if (input.employeeId !== undefined && input.employeeId !== candidate.employeeId)
-                return { status: "conflict" };
-              return { status: "linked", candidate: (await readDetail(transaction, id))! };
-            }
-            let employeeId: number;
             if (input.employeeId !== undefined) {
               if (!positiveId(input.employeeId)) return { status: "invalid_employee" };
-              // Locking the target plus the unique FK prevents two applicantProfiles
-              // from claiming one employee concurrently. Existing staff are not edited.
-              const [employee] = await transaction
-                .select({ id: employees.id })
-                .from(employees)
-                .where(and(eq(employees.id, input.employeeId), operationalEmployeePredicate()))
-                .for("update");
-              if (!employee) return { status: "employee_not_found" };
+              if (candidate.employeeId !== null && input.employeeId !== candidate.employeeId)
+                return { status: "conflict" };
+              if (candidate.employeeId === null || input.requireActiveEmployee) {
+                // Hold the target stable while checking its scope, active status and unique link.
+                const [employee] = await transaction
+                  .select({ id: employees.id })
+                  .from(employees)
+                  .where(
+                    and(
+                      eq(employees.id, input.employeeId),
+                      operationalEmployeePredicate(),
+                      input.requireActiveEmployee ? eq(employees.disabled, false) : undefined
+                    )
+                  )
+                  .for("update");
+                if (!employee) return { status: "employee_not_found" };
+              }
+            }
+            if (candidate.employeeId !== null)
+              return { status: "linked", candidate: (await readDetail(transaction, id))! };
+            let employeeId: number;
+            if (input.employeeId !== undefined) {
               const [linked] = await transaction
                 .select({ id: applicantProfiles.id })
                 .from(applicantProfiles)
                 .where(eq(applicantProfiles.employeeId, input.employeeId))
                 .limit(1);
               if (linked) return { status: "conflict" };
-              employeeId = employee.id;
+              employeeId = input.employeeId;
             } else {
               const employee = proposedEmployee;
               if (!employee) return { status: "invalid_employee" };

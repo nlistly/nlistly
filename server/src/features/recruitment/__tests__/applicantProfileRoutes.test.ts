@@ -189,6 +189,12 @@ describe("applicant routes", () => {
     expect(result.body).toMatchObject({ id: 11, employeeId: 42 });
     expect(store.createOrLinkEmployee).toHaveBeenCalledWith(11, { employeeId: 42 }, "actor");
   });
+  it("forwards the active employee precondition for an existing employee link", async () => {
+    const { client, store } = setup("manager");
+    const input = { employeeId: 42, requireActiveEmployee: true };
+    await client.post("/api/applicant-profiles/11/employee").send(input).expect(200);
+    expect(store.createOrLinkEmployee).toHaveBeenCalledWith(11, input, "actor");
+  });
   it("validates roleless employee input and rejects app-access injection", async () => {
     const { client, store } = setup("manager");
     await client
@@ -206,6 +212,8 @@ describe("applicant routes", () => {
     { employeeId: "42" },
     { employeeId: 9007199254740992 },
     { employeeId: 42, employee },
+    { employeeId: 42, requireActiveEmployee: "true" },
+    { employee, requireActiveEmployee: true },
     { employee: { ...employee, competencyId: -1 } },
     { employee: { firstName: "A" } },
   ])("rejects invalid employee union %j", async (body) => {

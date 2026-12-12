@@ -2,7 +2,11 @@
   <PageHeader
     title="Induction management"
     subtitle="Plan starter inductions and manage cohort membership." />
-  <v-alert v-if="error && !cohortEditor && !assignment" type="error" variant="tonal" class="mb-4">
+  <v-alert
+    v-if="error && !selected && !cohortEditor && !assignment && !manual"
+    type="error"
+    variant="tonal"
+    class="mb-4">
     {{ error }}
   </v-alert>
   <v-alert v-else-if="!allowed" type="warning">Induction management is unavailable.</v-alert>
@@ -67,98 +71,115 @@
       </v-window-item>
 
       <v-window-item value="cohorts">
-        <v-row>
-          <v-col cols="12" md="5">
-            <v-card>
-              <template #title>Cohorts</template>
-              <template v-if="canManageCohorts" #append>
-                <v-btn color="primary" :disabled="cohortLaunchBlocked" @click="openCohort()">
-                  Add cohort
-                </v-btn>
-              </template>
-              <v-card-text>
-                <v-row density="compact">
-                  <v-col cols="12" sm="4" md="4" lg="6">
-                    <v-text-field v-model="cohortSearch" label="Search" maxlength="100" clearable />
-                  </v-col>
-                  <v-col cols="12" sm="4" md="4" lg="3">
-                    <v-select
-                      v-model="cohortDate"
-                      label="Date"
-                      :items="[
-                        { title: 'Scheduled', value: 'scheduled' },
-                        { title: 'Not set', value: 'unset' },
-                      ]"
-                      clearable />
-                  </v-col>
-                  <v-col cols="12" sm="4" md="4" lg="3">
-                    <v-select
-                      v-model="cohortMembers"
-                      label="Members"
-                      :items="[
-                        { title: 'Has members', value: 'present' },
-                        { title: 'No members', value: 'empty' },
-                      ]"
-                      clearable />
-                  </v-col>
-                </v-row>
-              </v-card-text>
-              <v-data-table-server
-                v-model:page="cohortPage"
-                v-model:sort-by="cohortSort"
-                must-sort
-                :items-per-page="20"
-                :headers="cohortHeaders"
-                :items="cohorts.items"
-                :row-props="
-                  ({ item }) => ({
-                    class: selected?.id === item.id ? 'cohort-row-selected' : undefined,
-                  })
-                "
-                @click:row="selectCohortRow"
-                :items-length="cohorts.total"
-                :loading="loading"
-                :items-per-page-options="[20]"
-                no-data-text="No cohorts found" />
-            </v-card>
-          </v-col>
-          <v-col cols="12" md="7">
-            <v-card v-if="selected" variant="outlined">
-              <div class="d-flex align-center flex-wrap my-2">
-                <v-card-title>
-                  {{ selected.name }}
-                </v-card-title>
-                <v-card-subtitle>
-                  Start Date: {{ selected.plannedInductionStartDate || "Not set" }}
-                </v-card-subtitle>
-                <v-card-actions class="ms-auto justify-end flex-wrap">
-                  <v-btn
-                    variant="flat"
-                    color="secondary"
-                    :disabled="!!cohortEditor || !!manual || busy"
-                    @click="openManual(selected)">
-                    Add employee
-                  </v-btn>
-                  <v-btn
-                    variant="flat"
-                    color="primary"
-                    v-if="canManageCohorts"
-                    :disabled="cohortLaunchBlocked"
-                    @click="openCohort(selected)">
-                    Edit cohort
-                  </v-btn>
-                </v-card-actions>
-              </div>
-              <InductionStarterTable
-                :result="members"
-                :loading="memberLoading"
-                v-model:page="memberPage" />
-            </v-card>
-            <v-card v-else variant="outlined">
-              <v-card-text>Select a cohort to view its members.</v-card-text>
-            </v-card>
-          </v-col>
-        </v-row>
+        <v-card>
+          <template #title>Cohorts</template>
+          <template v-if="canManageCohorts" #append>
+            <v-btn color="primary" :disabled="cohortLaunchBlocked" @click="openCohort($event)">
+              Add cohort
+            </v-btn>
+          </template>
+          <v-card-text>
+            <v-row density="compact">
+              <v-col cols="12" sm="4" md="4" lg="6">
+                <v-text-field v-model="cohortSearch" label="Search" maxlength="100" clearable />
+              </v-col>
+              <v-col cols="12" sm="4" md="4" lg="3">
+                <v-select
+                  v-model="cohortDate"
+                  label="Date"
+                  :items="[
+                    { title: 'Scheduled', value: 'scheduled' },
+                    { title: 'Not set', value: 'unset' },
+                  ]"
+                  clearable />
+              </v-col>
+              <v-col cols="12" sm="4" md="4" lg="3">
+                <v-select
+                  v-model="cohortMembers"
+                  label="Members"
+                  :items="[
+                    { title: 'Has members', value: 'present' },
+                    { title: 'No members', value: 'empty' },
+                  ]"
+                  clearable />
+              </v-col>
+            </v-row>
+          </v-card-text>
+          <v-data-table-server
+            v-model:page="cohortPage"
+            v-model:sort-by="cohortSort"
+            :item-value="cohortKey"
+            :expanded="selected ? [cohortKey(selected)] : []"
+            expand-on-click
+            expand-strategy="single"
+            mobile-breakpoint="sm"
+            must-sort
+            :items-per-page="20"
+            :headers="cohortHeaders"
+            :items="cohorts.items"
+            :row-props="{ class: 'subtable-parent-row' }"
+            @update:expanded="setExpandedCohort"
+            :items-length="cohorts.total"
+            :loading="loading"
+            :items-per-page-options="[20]"
+            no-data-text="No cohorts found"
+            hover>
+            <template #[`item.name`]="{ item }">
+              <TableRowExpandButton
+                :id="`cohort-toggle-${item.id}`"
+                :label="item.name"
+                :expanded="selectedId === item.id"
+                :controls="`cohort-members-${item.id}`" />
+            </template>
+            <template #[`item.plannedInductionStartDate`]="{ item }">
+              {{ item.plannedInductionStartDate ?? "Not set" }}
+            </template>
+            <template #expanded-row="{ item, columns }">
+              <tr>
+                <td :colspan="columns.length" class="pa-0">
+                  <section
+                    :id="`cohort-members-${item.id}`"
+                    :aria-label="`Members of ${item.name}`"
+                    class="cohort-members pa-3 pa-sm-5">
+                    <div class="d-flex align-center flex-wrap ga-2 mb-3">
+                      <h3 class="text-title-medium me-auto">Members</h3>
+                      <v-btn
+                        variant="tonal"
+                        color="secondary"
+                        :disabled="!!cohortEditor || !!manual || busy"
+                        @click="openManual($event, item)">
+                        Add employee
+                      </v-btn>
+                      <v-btn
+                        v-if="canManageCohorts"
+                        variant="text"
+                        :disabled="cohortLaunchBlocked"
+                        @click="openCohort($event, item)">
+                        Edit cohort
+                      </v-btn>
+                    </div>
+                    <v-alert
+                      v-if="error && !cohortEditor && !manual"
+                      type="error"
+                      variant="tonal"
+                      class="mb-3">
+                      {{ error }}
+                    </v-alert>
+                    <InductionStarterTable
+                      v-model:page="memberPage"
+                      :result="members"
+                      :loading="memberLoading"
+                      cohort-members
+                      mobile-breakpoint="md"
+                      no-data-text="No members in this cohort within your scope."
+                      :hide-default-footer="members.total <= 20"
+                      density="compact" />
+                  </section>
+                </td>
+              </tr>
+            </template>
+          </v-data-table-server>
+        </v-card>
       </v-window-item>
     </v-window>
 
@@ -330,6 +351,7 @@ import {
 } from "@nlistly/shared";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import PageHeader from "@/components/common/PageHeader.vue";
+import TableRowExpandButton from "@/components/common/TableRowExpandButton.vue";
 import { useCurrentUser } from "@/composables/platform/useCurrentUser";
 import InductionStarterTable from "@/components/induction/InductionStarterTable.vue";
 import { inductionQuery, useInductionSession } from "./useInductionSession";
@@ -400,8 +422,13 @@ const employee = ref<InductionManualEmployeeOption | null>(null),
 const employeeOptions = ref<InductionManualEmployeeOption[]>([]);
 const employment = ref("");
 const phases = INDUCTION_PHASES.map((value) => ({ title: inductionPhaseLabels[value], value }));
-function selectCohortRow(_event: MouseEvent, { item }: { item: InductionCohort }) {
-  selected.value = item;
+function cohortKey(cohort: InductionCohort) {
+  return String(cohort.id);
+}
+function setExpandedCohort(ids: string[]) {
+  if (cohortEditor.value || manual.value) return;
+  error.value = "";
+  selected.value = cohorts.value.items.find((item) => cohortKey(item) === ids[0]) ?? null;
 }
 const cohortHeaders = [
   { title: "Cohort", key: "name" },
@@ -439,8 +466,8 @@ const { contextKey, allowed, busy, error, run } = useInductionSession(
     employeeLoading.value = false;
   }
 );
-// A save with an unreadable acknowledgement invalidates the data, but Retry should
-// still read the view it came from. Only a real context change resets navigation.
+// A save with an unreadable acknowledgement invalidates the data. Only a real context
+// change resets navigation.
 watch(
   contextKey,
   () => {
@@ -500,10 +527,6 @@ const cohortSaveBlocked = computed(
 function reload() {
   ++refresh.value;
 }
-function retry() {
-  if (!allowed.value || loading.value || busy.value || cohortEditor.value || manual.value) return;
-  reload();
-}
 watch(
   [query, lifecycle, phase, source, cohortFilter],
   () => {
@@ -516,6 +539,7 @@ watch(
   () => {
     memberPage.value = 1;
     members.value = empty();
+    memberLoading.value = false;
   },
   { flush: "sync" }
 );
@@ -541,7 +565,8 @@ watch(
     });
     loading.value = true;
     const current = () => active;
-    if (tab.value === "starters")
+    if (tab.value === "starters") {
+      selected.value = null;
       await run<InductionPage<InductionSummary>>(
         inductionQuery(api, {
           q: query.value ?? undefined,
@@ -557,7 +582,7 @@ watch(
         },
         { current }
       );
-    else {
+    } else {
       const listKey = cohortListKey.value;
       await run<InductionPage<InductionCohort>>(
         cohortUrl.value,
@@ -660,11 +685,27 @@ function assignCohort() {
     { method: "PUT", body: { cohortId: assignmentId.value, expectedRevision: starter.revision } }
   );
 }
-function openCohort(row?: InductionCohort) {
+let cohortActionTrigger: HTMLElement | null = null;
+watch(
+  () => !!cohortEditor.value || !!manual.value,
+  (open) => {
+    if (open) return;
+    // A saved cohort is still expanded while its actions wait for the refreshed list.
+    const target =
+      cohortActionTrigger?.isConnected && !cohortActionTrigger.matches(":disabled")
+        ? cohortActionTrigger
+        : document.getElementById(`cohort-toggle-${selectedId.value}`);
+    target?.focus({ preventScroll: true });
+    cohortActionTrigger = null;
+  },
+  { flush: "post" }
+);
+function openCohort(event: MouseEvent, row?: InductionCohort) {
   if (cohortLaunchBlocked.value) return;
   const original =
     row && cohorts.value.items.find((item) => item.id === row.id && item.revision === row.revision);
   if (row && !original) return;
+  cohortActionTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
   error.value = "";
   cohortEditor.value = {
     original,
@@ -754,8 +795,9 @@ function saveCohort() {
     { method: original ? "PATCH" : "POST", body }
   );
 }
-function openManual(cohort: InductionCohort) {
+function openManual(event: MouseEvent, cohort: InductionCohort) {
   if (!allowed.value || busy.value || manual.value || cohortEditor.value) return;
+  cohortActionTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
   error.value = "";
   employee.value = null;
   employeeSearch.value = "";
@@ -781,11 +823,9 @@ function enrol() {
 </script>
 
 <style scoped>
-:deep(tr.cohort-row-selected > td) {
-  background-color: rgba(var(--v-theme-primary), 0.14);
-}
-
-:deep(tr.cohort-row-selected > td:first-child) {
+.cohort-members {
+  contain: inline-size;
   border-inline-start: 4px solid rgb(var(--v-theme-primary));
+  background: rgb(var(--v-theme-surface));
 }
 </style>

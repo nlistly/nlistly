@@ -86,5 +86,5 @@ export function useGraduateSurface(reset: () => void, permission: Permission = "
   onBeforeUnmount(() => {
     ++generation;
   });
-  return { data, loading, busy, error, save };
+  return { data, loading, busy, error, save, refresh };
 }

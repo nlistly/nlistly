@@ -219,6 +219,26 @@ describe("explicit employee creation/link", () => {
       status: "conflict",
     });
   });
+  it("checks the active employee requirement on the target before linking", async () => {
+    const input = { employeeId: 42, requireActiveEmployee: true } as const;
+    const store = scopedStore();
+    const employee = fixture.rows.employees!.find((row) => row.id === 42)!;
+    employee.disabled = true;
+    expect(await store.createOrLinkEmployee(11, input, "actor")).toEqual({
+      status: "employee_not_found",
+    });
+    expect(fixture.rows.applicants![0]!.employeeId).toBeNull();
+    expect(fixture.rows.audit_events ?? []).toHaveLength(0);
+    employee.disabled = false;
+    expect(await store.createOrLinkEmployee(11, input, "actor")).toMatchObject({
+      status: "linked",
+    });
+    employee.disabled = true;
+    expect(await store.createOrLinkEmployee(11, input, "actor")).toEqual({
+      status: "employee_not_found",
+    });
+    expect(fixture.rows.audit_events).toHaveLength(1);
+  });
   it("refuses missing applicant/employee and already-linked target identities", async () => {
     const store = scopedStore();
     expect(await store.createOrLinkEmployee(999, { employee: newEmployee }, "actor")).toEqual({
